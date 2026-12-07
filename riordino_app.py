@@ -17,7 +17,7 @@ from collections import Counter
 
 APP_NAME = "ORDINUM"
 APP_SUBTITLE = "Smart File Organizer"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.2"
 
 # Palette
 NAVY = "#17283E"
@@ -208,15 +208,14 @@ def rules_file_path() -> Path:
 
 
 def carica_testo_aiuto() -> str:
-    """Testo della pagina Aiuto: aiuto.html accanto all'exe ha la priorita',
-    altrimenti si usa la versione incorporata negli assets."""
-    base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
-    for p in (base / "aiuto.html", base / "assets" / "aiuto.html"):
-        if p.exists():
-            try:
-                return p.read_text(encoding="utf-8")
-            except OSError:
-                pass
+    """Testo della pagina Aiuto: solo la versione incorporata negli assets
+    (assets/aiuto.html serve in fase di compilazione, non va distribuito)."""
+    p = asset_path("aiuto.html")
+    if p.exists():
+        try:
+            return p.read_text(encoding="utf-8")
+        except OSError:
+            pass
     return "<b>Aiuto</b><br>File aiuto.html non trovato."
 
 
@@ -1957,6 +1956,15 @@ def main():
         app.setWindowIcon(QIcon(str(ico)))
     mw = MainWindow()
     mw.show()
+    # chiudi la splash screen di PyInstaller ora che la finestra e' visibile
+    try:
+        import pyi_splash  # type: ignore
+        pyi_splash.close()
+    except (ImportError, ModuleNotFoundError):
+        pass
+    # forza il refresh dell'icona della finestra (cache icone Windows al primo avvio)
+    if ico.exists():
+        QTimer.singleShot(1500, lambda: (mw.setWindowIcon(QIcon(str(ico))), app.setWindowIcon(QIcon(str(ico)))))
     sys.exit(app.exec())
 
 
