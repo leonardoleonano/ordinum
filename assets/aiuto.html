@@ -62,9 +62,26 @@ Se nessuna parola chiave corrisponde, la cartella viene classificata per l'esten
 (es. «fattur» trova «fattura», «fatture», «fatturazione»).<br><br>
 
 <b>Personalizzare le regole</b><br>
-• Vai nella scheda <b>Regole</b> per aggiungere o modificare le tue categorie usando il formato: <code>CATEGORIA ::: valori</code> (una regola per riga).<br>
+• Nella pagina <b>Regole</b> le regole sono mostrate in tabelle: doppio clic su una cella per modificarla,
+<i>matita</i> per aprirla nel wizard guidato, <i>cestino</i> per eliminarla. Al termine premi <b>«Salva e applica»</b>.<br>
+• Il pulsante <b>«Nuova regola guidata»</b> apre il wizard: scegli il tipo di regola, scrivi la categoria
+e le parole chiave, e <b>prova subito la regola</b> su nomi di file di esempio prima di inserirla.<br>
 • Puoi creare sottocartelle usando la barra «/» (es. <i>_Lavoro/Fatture</i>).<br>
 • Tutte le modifiche vengono salvate nel file <i>regole.json</i> nella cartella dell'app. Con «Ripristina default» torni in qualsiasi momento alle impostazioni iniziali.<br><br>
+
+<b>La modalità semplice del wizard</b><br>
+Nella modalità semplice scrivi le parole chiave separate da virgola e la regex viene generata automaticamente.
+Oltre alle parole normali puoi usare questi simboli:<br>
+• <code>spazio</code>, <code>-</code>, <code>_</code> — separatori equivalenti e opzionali: «nota credito» trova «nota_credito», «nota-credito» e anche «notacredito».<br>
+• <code>*</code> — qualsiasi sequenza di caratteri: «screen*» trova «screenshot», «screen_01», …<br>
+• <code>#</code> — una cifra numerica: «img#» trova «img1», «img9» (ma non «imgx»). «####» = quattro cifre.<br>
+• <code>[ae]</code> — una lettera tra quelle elencate: «fattur[ae]» copre «fattura» e «fatture»; utile anche per le accentate: «universit[aà]».<br>
+• <code>[0-9]</code> — un carattere nell'intervallo: «file[0-9]», «modello[a-z]».<br>
+• <code>(a|e)</code> — varianti intere: «fattura (estera|estero)» trova entrambe le versioni.<br>
+• <code>(x)?</code> — elemento opzionale: «carta (d)? identità» trova sia «carta identità» che «carta d identità».<br>
+Passando da modalità semplice ad avanzata (e viceversa) il contenuto viene convertito automaticamente:
+puoi partire dalle parole chiave e poi raffinare la regex a mano, o modificare una regola esistente
+in modo visuale. Le regex con costrutti troppo complessi restano modificabili in modalità avanzata.<br><br>
 
 <b>Creare regole su misura con l'Intelligenza Artificiale</b><br>
 Hai molti file particolari e non vuoi scrivere le regole a mano? Usa la funzione <b>Report per IA</b>:<br>

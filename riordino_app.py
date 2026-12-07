@@ -2167,53 +2167,180 @@ def normalizza_categoria(nome: str) -> str:
     return "/".join(parti)
 
 
+def _classe_ok(content: str) -> bool:
+    """Una classe [xyz] e' rappresentabile in modalita' semplice se e' un elenco
+    puro di caratteri/intervalli: niente escape, niente negazione, non vuota."""
+    return bool(content) and "\\" not in content and not content.startswith("^")
+
+
+def kw_to_regex(kw: str) -> str:
+    """Converte una parola chiave della modalita' semplice in frammento regex.
+    Sintassi: * = qualsiasi testo, # = una cifra, [ae] = una lettera tra quelle,
+    [0-9] = intervallo, (a|e) = varianti, spazio/-/_ = separatori equivalenti."""
+    out = []
+    i = 0
+    while i < len(kw):
+        c = kw[i]
+        if c in " \t_-":
+            while i < len(kw) and kw[i] in " \t_-":
+                i += 1
+            out.append(r"[\s_-]?")
+        elif c == "*":
+            out.append(".*")
+            i += 1
+        elif c == "#":
+            out.append(r"\d")
+            i += 1
+        elif c == "[":
+            j = kw.find("]", i + 1)
+            if j == -1:
+                out.append(re.escape(c))
+                i += 1
+                continue
+            content = kw[i + 1:j]
+            if _classe_ok(content):
+                out.append("[" + content + "]")
+            else:
+                out.append(re.escape("[" + content + "]"))
+            i = j + 1
+        elif c == "(":
+            j = kw.find(")", i + 1)
+            if j == -1:
+                out.append(re.escape(c))
+                i += 1
+                continue
+            alts = kw[i + 1:j].split("|")
+            g = "(?:" + "|".join(re.escape(a) for a in alts) + ")"
+            i = j + 1
+            if i < len(kw) and kw[i] == "?":  # (x)? = elemento opzionale
+                g += "?"
+                i += 1
+            out.append(g)
+        else:
+            out.append(re.escape(c))
+            i += 1
+    return "".join(out)
+
+
 def genera_regex_semplice(keywords) -> str:
-    """Genera una regex nel formato standard dai elenchi di parole chiave.
-    Spazi/underscore/trattini dentro la parola diventano separatori flessibili [\\s_-]."""
+    """Genera una regex nel formato standard dai elenchi di parole chiave."""
     parti = []
     for kw in keywords:
         kw = kw.strip().lower()
         if not kw:
             continue
-        segs = [re.escape(s) for s in re.split(r"[\s_\-]+", kw) if s]
-        if not segs:
-            continue
-        parti.append("[\\s_-]".join(segs))
+        r = kw_to_regex(kw)
+        if r:
+            parti.append(r)
     if not parti:
         return ""
     return r"(?:^|[^a-z0-9])(" + "|".join(parti) + r")(?:[^a-z0-9]|$)"
 
 
+def _split_top_level(s: str):
+    """Divide sulle | di primo livello, rispettando gruppi e escape."""
+    parts, cur, depth, i = [], "", 0, 0
+    while i < len(s):
+        c = s[i]
+        if c == "\\" and i + 1 < len(s):
+            cur += s[i:i + 2]
+            i += 2
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        if c == "|" and depth == 0:
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    parts.append(cur)
+    return parts
+
+
+def regex_to_kw(part: str):
+    """Inverso di kw_to_regex per un singolo frammento. None se non rappresentabile."""
+    METACAR = "*+?^$|(){}."
+    out = ""
+    i = 0
+    while i < len(part):
+        if part.startswith(r"[\s_-]", i):
+            out += " "
+            i += 6
+            if i < len(part) and part[i] == "?":
+                i += 1  # separatore opzionale delle regex scritte a mano
+        elif part.startswith(".*", i):
+            out += "*"
+            i += 2
+        elif part.startswith(r"\d", i):
+            i += 2
+            mrep = re.match(r"\{(\d+)\}", part[i:])
+            nrep = int(mrep.group(1)) if mrep else 1
+            if mrep:
+                i += mrep.end()
+            out += "#" * nrep
+        elif part.startswith("(?:", i):
+            depth, j = 1, i + 3
+            while j < len(part) and depth:
+                if part[j] == "(":
+                    depth += 1
+                elif part[j] == ")":
+                    depth -= 1
+                j += 1
+            if depth:
+                return None
+            inner = part[i + 3:j - 1]
+            alts = _split_top_level(inner)
+            simple = []
+            for a in alts:
+                if not re.fullmatch(r"(?:\\.|[^*#\[\](){}+?^$|])*", a):
+                    return None
+                simple.append(re.sub(r"\\(.)", r"\1", a))
+            opt = j < len(part) and part[j] == "?"
+            if opt:
+                j += 1
+            out += "(" + "|".join(simple) + ")" + ("?" if opt else "")
+            i = j
+        elif part[i] == "[":
+            j = part.find("]", i + 1)
+            if j == -1 or not _classe_ok(part[i + 1:j]):
+                return None
+            out += "[" + part[i + 1:j] + "]"
+            i = j + 1
+        elif part[i] == "\\" and i + 1 < len(part):
+            out += part[i + 1]
+            i += 2
+        elif part[i] in METACAR or part[i] == "]":
+            return None  # quantificatore/metacarattere non rappresentabile
+        else:
+            c = part[i]
+            # carattere opzionale x? -> (x)?
+            if i + 1 < len(part) and part[i + 1] == "?":
+                out += "(" + c + ")?"
+                i += 2
+            else:
+                out += c
+                i += 1
+    return out
+
+
 def keywords_da_regex(rx: str):
     """Tenta l'inverso di genera_regex_semplice: estrae le parole chiave da una regex
-    nel formato generato. Ritorna la lista di keyword oppure None se il formato non e' convertibile."""
+    nel formato generato. Ritorna la lista di keyword oppure None se non convertibile."""
     m = re.fullmatch(r"\(\?:\^\|\[\^a-z0-9\]\)\((.*)\)\(\?:\[\^a-z0-9\]\|\$\)", rx.strip(), re.DOTALL)
     if not m:
         return None
-    inner = m.group(1)
-    parti = re.split(r"(?<!\\)\|", inner)
+    parti = _split_top_level(m.group(1))
     kws = []
     for p in parti:
         if not p:
             return None
-        out = ""
-        i = 0
-        while i < len(p):
-            if p.startswith("[\\s_-]", i):
-                out += " "
-                i += 6
-            elif p[i] == "\\" and i + 1 < len(p):
-                out += p[i + 1]
-                i += 2
-            elif p[i].isalnum() or p[i] in " ":
-                out += p[i]
-                i += 1
-            else:
-                return None  # costrutto regex non rappresentabile in modalita' semplice
-        kw = out.strip()
-        if not kw:
+        kw = regex_to_kw(p)
+        if kw is None or not kw.strip():
             return None
-        kws.append(kw)
+        kws.append(kw.strip())
     return kws
 
 
@@ -2294,6 +2421,16 @@ class RuleWizardDialog(QDialog):
         self.lbl_regex_preview.setWordWrap(True)
         self.lbl_regex_preview.setStyleSheet("font-family: Consolas; font-size: 11px;")
         root.addWidget(self.lbl_regex_preview)
+        self.lbl_legenda = QLabel(
+            "<b>Legenda</b>: &nbsp;<code>spazio</code> <code>-</code> <code>_</code> separatori equivalenti"
+            " &nbsp;\u00b7&nbsp; <code>*</code> qualsiasi testo &nbsp;\u00b7&nbsp; <code>#</code> una cifra"
+            " &nbsp;\u00b7&nbsp; <code>[ae]</code> una lettera fra quelle &nbsp;\u00b7&nbsp;"
+            " <code>[0-9]</code> intervallo &nbsp;\u00b7&nbsp; <code>(a|e)</code> varianti"
+            " &nbsp;\u00b7&nbsp; <code>(x)?</code> opzionale")
+        self.lbl_legenda.setObjectName("muted")
+        self.lbl_legenda.setWordWrap(True)
+        self.lbl_legenda.setStyleSheet("font-size: 11px;")
+        root.addWidget(self.lbl_legenda)
 
         # test live
         lt2 = QLabel("Prova la regola — scrivi nomi di file/cartelle di esempio (uno per riga)")
@@ -2397,9 +2534,10 @@ class RuleWizardDialog(QDialog):
         # visibilita' modalita' regex
         self.box_mode.setVisible(kind == "sem_file")
         self.lbl_regex_preview.setVisible(kind == "sem_file")
+        self.lbl_legenda.setVisible(kind == "sem_file" and self.rb_semplice.isChecked())
         # etichette/placeholder per tipo
         ph = {
-            "sem_file": "es. fattura, ricevuta, bonifico" if self.rb_semplice.isChecked()
+            "sem_file": "es. fattur[ae], nota credito, img#, screen*" if self.rb_semplice.isChecked()
                         else r"es. (?:^|[^a-z0-9])(mia|regex)(?:[^a-z0-9]|$)",
             "estensioni": "es. .pdf, .docx, .odt",
             "cartelle": "es. viaggio, vacanze, ryanair",
