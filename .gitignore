@@ -4,3 +4,4 @@ dist/
 *.spec
 *.pyc
 _log_riordino_*.txt
+ORDINUM.exe
