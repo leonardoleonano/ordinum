@@ -2184,6 +2184,39 @@ def genera_regex_semplice(keywords) -> str:
     return r"(?:^|[^a-z0-9])(" + "|".join(parti) + r")(?:[^a-z0-9]|$)"
 
 
+def keywords_da_regex(rx: str):
+    """Tenta l'inverso di genera_regex_semplice: estrae le parole chiave da una regex
+    nel formato generato. Ritorna la lista di keyword oppure None se il formato non e' convertibile."""
+    m = re.fullmatch(r"\(\?:\^\|\[\^a-z0-9\]\)\((.*)\)\(\?:\[\^a-z0-9\]\|\$\)", rx.strip(), re.DOTALL)
+    if not m:
+        return None
+    inner = m.group(1)
+    parti = re.split(r"(?<!\\)\|", inner)
+    kws = []
+    for p in parti:
+        if not p:
+            return None
+        out = ""
+        i = 0
+        while i < len(p):
+            if p.startswith("[\\s_-]", i):
+                out += " "
+                i += 6
+            elif p[i] == "\\" and i + 1 < len(p):
+                out += p[i + 1]
+                i += 2
+            elif p[i].isalnum() or p[i] in " ":
+                out += p[i]
+                i += 1
+            else:
+                return None  # costrutto regex non rappresentabile in modalita' semplice
+        kw = out.strip()
+        if not kw:
+            return None
+        kws.append(kw)
+    return kws
+
+
 class RuleWizardDialog(QDialog):
     """Inserimento guidato di una nuova regola, con test live su nomi di esempio."""
 
@@ -2242,7 +2275,9 @@ class RuleWizardDialog(QDialog):
         self.rb_semplice = QRadioButton("Semplice: parole chiave (virgola)")
         self.rb_semplice.setChecked(True)
         self.rb_avanzata = QRadioButton("Avanzata: regex manuale")
-        self.rb_semplice.toggled.connect(self._refresh)
+        self.rb_semplice.toggled.connect(self._mode_changed)
+        self.rb_avanzata.toggled.connect(self._mode_changed)
+        self._mode_guard = False
         ml.addWidget(self.rb_semplice)
         ml.addWidget(self.rb_avanzata)
         ml.addStretch(1)
@@ -2286,6 +2321,7 @@ class RuleWizardDialog(QDialog):
 
         if edit:
             kind_e, row_e, key_e, val_e = edit
+            self._mode_guard = True  # niente conversioni durante il prefill
             self.radios[kind_e].setChecked(True)
             for rb in self.radios.values():
                 rb.setEnabled(False)  # in modifica il tipo resta quello originale
@@ -2298,6 +2334,7 @@ class RuleWizardDialog(QDialog):
             if kind_e == "sem_file":
                 self.rb_avanzata.setChecked(True)
             self.btn_insert.setText("✔  Salva modifica")
+            self._mode_guard = False
         self._refresh()
 
     # ---- helpers ----
@@ -2314,6 +2351,46 @@ class RuleWizardDialog(QDialog):
         if self.rb_semplice.isChecked():
             return genera_regex_semplice(self.valori_lista())
         return self.ed_val.text().strip()
+
+    def _mode_changed(self, checked):
+        """Converte il contenuto della casella quando si cambia modalita' semplice/avanzata."""
+        if self._mode_guard or not checked:
+            return
+        testo = self.ed_val.text().strip()
+        if self.rb_avanzata.isChecked():
+            # semplice -> avanzata: genera la regex dalle parole chiave
+            rx = genera_regex_semplice(self.valori_lista())
+            if rx:
+                self._mode_guard = True
+                self.ed_val.setText(rx)
+                self._mode_guard = False
+        else:
+            # avanzata -> semplice: prova a estrarre le parole chiave
+            if not testo:
+                pass
+            else:
+                kws = keywords_da_regex(testo)
+                if kws is not None:
+                    self._mode_guard = True
+                    self.ed_val.setText(", ".join(kws))
+                    self._mode_guard = False
+                else:
+                    r = QMessageBox.question(
+                        self, "Conversione non possibile",
+                        "Questa regex usa costrutti non rappresentabili come semplice elenco "
+                        "di parole chiave (varianti, delimitatori, quantificatori...).\n\n"
+                        "Passando alla modalita' semplice il contenuto sara' svuotato. Continuare?",
+                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                    if r == QMessageBox.Yes:
+                        self._mode_guard = True
+                        self.ed_val.clear()
+                        self._mode_guard = False
+                    else:
+                        self._mode_guard = True
+                        self.rb_avanzata.setChecked(True)
+                        self._mode_guard = False
+                        return
+        self._refresh()
 
     def _refresh(self):
         kind = self.kind()
