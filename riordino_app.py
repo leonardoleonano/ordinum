@@ -679,7 +679,7 @@ def fmt_size(n):
 from PySide6.QtCore import Qt, QTimer, QSize, QEvent
 from PySide6.QtGui import QIcon, QFont, QColor, QPixmap, QPainter
 from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QCheckBox,
+    QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QCheckBox, QRadioButton,
     QLineEdit, QFileDialog, QMessageBox, QProgressBar, QTableWidget, QTableWidgetItem,
     QHeaderView, QTabWidget, QScrollArea, QTextEdit, QPlainTextEdit, QStackedWidget,
     QHBoxLayout, QVBoxLayout, QSplitter, QSizePolicy, QDialog, QAbstractItemView,
@@ -1529,6 +1529,8 @@ class RegolePage(QWidget):
         h.addWidget(t)
         h.addWidget(st, 0, Qt.AlignBottom)
         h.addStretch(1)
+        h.addWidget(btn("＋  Nuova regola guidata", "primary",
+                        lambda: RuleWizardDialog(mw, self.editor).exec()))
         root.addLayout(h)
 
         f, lay = card_layout(root)
@@ -1939,6 +1941,278 @@ class ReportDialog(QDialog):
         self.mw.on_rules_saved(rules)
         self.mw.page_regole.editor.fill(rules)
         self._feedback(f"✔  {n} regole applicate e salvate in regole.json.", GREEN)
+
+
+# ==============================================================================
+# WIZARD NUOVA REGOLA GUIDATA
+# ==============================================================================
+def normalizza_categoria(nome: str) -> str:
+    """Normalizza il nome categoria: '_' iniziale, spazi -> '_', supporto sottocartelle '/'."""
+    parti = []
+    for p in nome.strip().split("/"):
+        p = p.strip().replace(" ", "_")
+        if not p:
+            continue
+        parti.append(p if p.startswith("_") else "_" + p)
+    return "/".join(parti)
+
+
+def genera_regex_semplice(keywords) -> str:
+    """Genera una regex nel formato standard dai elenchi di parole chiave.
+    Spazi/underscore/trattini dentro la parola diventano separatori flessibili [\\s_-]."""
+    parti = []
+    for kw in keywords:
+        kw = kw.strip().lower()
+        if not kw:
+            continue
+        segs = [re.escape(s) for s in re.split(r"[\s_\-]+", kw) if s]
+        if not segs:
+            continue
+        parti.append("[\\s_-]".join(segs))
+    if not parti:
+        return ""
+    return r"(?:^|[^a-z0-9])(" + "|".join(parti) + r")(?:[^a-z0-9]|$)"
+
+
+class RuleWizardDialog(QDialog):
+    """Inserimento guidato di una nuova regola, con test live su nomi di esempio."""
+
+    TIPI = [
+        ("sem_file", "Regole file (nome file)", "Categorie riconosciute dal nome del file tramite regex."),
+        ("estensioni", "Estensioni file", "Classificazione per tipo di file (fallback)."),
+        ("cartelle", "Parole chiave cartelle", "Per classificare intere sottocartelle."),
+        ("ext_map_cartelle", "Estensione cartella (fallback)", "Cartella classificata in base all'estensione prevalente dei file contenuti."),
+    ]
+
+    def __init__(self, mw, editor):
+        super().__init__(mw)
+        self.mw = mw
+        self.editor = editor
+        self.setWindowTitle("Nuova regola guidata")
+        self.setMinimumWidth(560)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(8)
+
+        # tipo regola
+        lt = QLabel("Tipo di regola")
+        lt.setObjectName("section")
+        root.addWidget(lt)
+        self.radios = {}
+        row_t = QHBoxLayout()
+        for i, (kind, label, hint) in enumerate(self.TIPI):
+            rb = QRadioButton(label)
+            rb.setToolTip(hint)
+            if i == 0:
+                rb.setChecked(True)
+            rb.toggled.connect(self._refresh)
+            self.radios[kind] = rb
+            row_t.addWidget(rb)
+        row_t.addStretch(1)
+        root.addLayout(row_t)
+
+        # categoria
+        rowc = QHBoxLayout()
+        rowc.addWidget(QLabel("Categoria di destinazione"))
+        self.ed_cat = QLineEdit()
+        self.ed_cat.setPlaceholderText("es. Fatture oppure _Lavoro/Fatture")
+        self.ed_cat.textChanged.connect(self._refresh)
+        rowc.addWidget(self.ed_cat, 1)
+        self.lbl_cat_norm = QLabel("")
+        self.lbl_cat_norm.setObjectName("muted")
+        rowc.addWidget(self.lbl_cat_norm)
+        root.addLayout(rowc)
+
+        # modalita' regex (solo sem_file)
+        self.box_mode = QWidget()
+        ml = QHBoxLayout(self.box_mode)
+        ml.setContentsMargins(0, 0, 0, 0)
+        self.rb_semplice = QRadioButton("Semplice: parole chiave (virgola)")
+        self.rb_semplice.setChecked(True)
+        self.rb_avanzata = QRadioButton("Avanzata: regex manuale")
+        self.rb_semplice.toggled.connect(self._refresh)
+        ml.addWidget(self.rb_semplice)
+        ml.addWidget(self.rb_avanzata)
+        ml.addStretch(1)
+        root.addWidget(self.box_mode)
+
+        # valori
+        self.lbl_val = QLabel("Parole chiave")
+        root.addWidget(self.lbl_val)
+        self.ed_val = QLineEdit()
+        self.ed_val.textChanged.connect(self._refresh)
+        root.addWidget(self.ed_val)
+        self.lbl_regex_preview = QLabel("")
+        self.lbl_regex_preview.setObjectName("muted")
+        self.lbl_regex_preview.setWordWrap(True)
+        self.lbl_regex_preview.setStyleSheet("font-family: Consolas; font-size: 11px;")
+        root.addWidget(self.lbl_regex_preview)
+
+        # test live
+        lt2 = QLabel("Prova la regola — scrivi nomi di file/cartelle di esempio (uno per riga)")
+        lt2.setObjectName("section")
+        root.addWidget(lt2)
+        self.ed_test = QPlainTextEdit()
+        self.ed_test.setObjectName("rules")
+        self.ed_test.setFixedHeight(80)
+        self.ed_test.setPlaceholderText("fattura_enel_marzo.pdf\nfoto_vacanza.jpg\ncontratto affitto.pdf")
+        self.ed_test.textChanged.connect(self._refresh)
+        root.addWidget(self.ed_test)
+        self.lbl_test_out = QLabel("")
+        self.lbl_test_out.setWordWrap(True)
+        self.lbl_test_out.setStyleSheet("font-family: Consolas; font-size: 11px;")
+        self.lbl_test_out.setTextFormat(Qt.RichText)
+        root.addWidget(self.lbl_test_out)
+
+        # bottoni
+        bar = QHBoxLayout()
+        self.btn_insert = btn("✔  Inserisci regola", "success", self._insert)
+        bar.addWidget(self.btn_insert)
+        bar.addStretch(1)
+        bar.addWidget(btn("Annulla", "neutral", self.reject))
+        root.addLayout(bar)
+        self._refresh()
+
+    # ---- helpers ----
+    def kind(self):
+        for k, rb in self.radios.items():
+            if rb.isChecked():
+                return k
+        return "sem_file"
+
+    def valori_lista(self):
+        return [v.strip() for v in self.ed_val.text().split(",") if v.strip()]
+
+    def regex_finale(self):
+        if self.rb_semplice.isChecked():
+            return genera_regex_semplice(self.valori_lista())
+        return self.ed_val.text().strip()
+
+    def _refresh(self):
+        kind = self.kind()
+        # visibilita' modalita' regex
+        self.box_mode.setVisible(kind == "sem_file")
+        self.lbl_regex_preview.setVisible(kind == "sem_file")
+        # etichette/placeholder per tipo
+        ph = {
+            "sem_file": "es. fattura, ricevuta, bonifico" if self.rb_semplice.isChecked()
+                        else r"es. (?:^|[^a-z0-9])(mia|regex)(?:[^a-z0-9]|$)",
+            "estensioni": "es. .pdf, .docx, .odt",
+            "cartelle": "es. viaggio, vacanze, ryanair",
+            "ext_map_cartelle": "es. .pdf",
+        }[kind]
+        lab = {
+            "sem_file": "Parole chiave (separate da virgola)" if self.rb_semplice.isChecked() else "Espressione regolare",
+            "estensioni": "Estensioni (separate da virgola)",
+            "cartelle": "Parole chiave (separate da virgola)",
+            "ext_map_cartelle": "Estensione prevalente",
+        }[kind]
+        self.lbl_val.setText(lab)
+        self.ed_val.setPlaceholderText(ph)
+
+        # categoria normalizzata (non serve per ext_map? serve comunque)
+        cat = normalizza_categoria(self.ed_cat.text())
+        self.lbl_cat_norm.setText(f"→ {cat}" if cat else "")
+
+        # regex preview + validazione
+        errore = ""
+        if kind == "sem_file":
+            rx = self.regex_finale()
+            if self.rb_semplice.isChecked():
+                self.lbl_regex_preview.setText(f"Regex generata:  {rx}" if rx else "")
+            else:
+                self.lbl_regex_preview.setText("")
+            if rx:
+                try:
+                    re.compile(rx)
+                except re.error as ex:
+                    errore = f"Regex non valida: {ex}"
+        self._update_test(cat, errore)
+
+    def _update_test(self, cat, errore):
+        kind = self.kind()
+        righe = [r.strip() for r in self.ed_test.toPlainText().splitlines() if r.strip()]
+        out = []
+        if errore:
+            out.append(f"<span style='color:{RED}'>✖ {errore}</span>")
+        elif not righe:
+            out.append("")
+        else:
+            regex = None
+            if kind == "sem_file":
+                rx = self.regex_finale()
+                if rx:
+                    try:
+                        regex = re.compile(rx, re.IGNORECASE)
+                    except re.error:
+                        pass
+            exts = []
+            if kind in ("estensioni", "ext_map_cartelle"):
+                exts = [e.lower() if e.startswith(".") else "." + e.lower() for e in self.valori_lista()]
+            kws = self.valori_lista() if kind == "cartelle" else []
+
+            for r in righe[:12]:
+                rl = r.lower()
+                if kind == "sem_file":
+                    hit = bool(regex and regex.search(r))
+                elif kind == "estensioni":
+                    hit = any(rl.endswith(e) for e in exts)
+                elif kind == "ext_map_cartelle":
+                    hit = any(rl.endswith(e) for e in exts)
+                else:
+                    hit = any(match_keyword(k.lower(), rl) for k in kws)
+                col = GREEN if hit else RED
+                sym = "✓" if hit else "✗"
+                extra = f"  → {cat}" if hit and cat else ""
+                out.append(f"<span style='color:{col}'>{sym} {r}{extra}</span>")
+        self.lbl_test_out.setText("<br>".join(out))
+
+    def _insert(self):
+        kind = self.kind()
+        cat = normalizza_categoria(self.ed_cat.text())
+        if not cat:
+            QMessageBox.warning(self, "Regola", "Inserisci il nome della categoria.")
+            return
+
+        if kind == "sem_file":
+            rx = self.regex_finale()
+            if not rx:
+                QMessageBox.warning(self, "Regola", "Inserisci almeno una parola chiave o una regex.")
+                return
+            try:
+                re.compile(rx)
+            except re.error as ex:
+                QMessageBox.critical(self, "Regola", f"Regex non valida:\n{ex}")
+                return
+            linea = f"{cat} ::: {rx}"
+        elif kind == "ext_map_cartelle":
+            vals = self.valori_lista()
+            if len(vals) != 1:
+                QMessageBox.warning(self, "Regola", "Per il fallback serve una sola estensione (es. .pdf).")
+                return
+            ext = vals[0].lower()
+            ext = ext if ext.startswith(".") else "." + ext
+            linea = f"{ext} ::: {cat}"
+        else:
+            vals = self.valori_lista()
+            if not vals:
+                QMessageBox.warning(self, "Regola", "Inserisci almeno un valore.")
+                return
+            if kind == "estensioni":
+                vals = [v.lower() if v.startswith(".") else "." + v.lower() for v in vals]
+            linea = f"{cat} ::: {', '.join(vals)}"
+
+        # inserisci nella scheda corretta dell'editor e portala in primo piano
+        idx = self.editor.kinds.index(kind)
+        txt = self.editor.texts[kind]
+        txt.appendPlainText(linea)
+        self.editor.tabs.setCurrentIndex(idx)
+        self.accept()
+        QMessageBox.information(
+            self.mw, "Regola inserita",
+            f"La regola è stata aggiunta nella scheda «{self.editor.tabs.tabText(idx)}».\n"
+            "Premi «Salva e applica» per attivarla.")
 
 
 def main():
