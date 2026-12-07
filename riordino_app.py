@@ -1540,6 +1540,15 @@ class RegolePage(QWidget):
 
 
 class RulesEditorWidget(QWidget):
+    """Editor delle regole: vista strutturata a tabelle + vista testo avanzata."""
+
+    HEADERS = {
+        "sem_file": ["Categoria", "Regex (cercata nel nome del file)", ""],
+        "estensioni": ["Categoria", "Estensioni (separate da virgola)", ""],
+        "cartelle": ["Categoria", "Parole chiave (separate da virgola)", ""],
+        "ext_map_cartelle": ["Estensione", "Categoria di destinazione", ""],
+    }
+
     def __init__(self, parent, rules, on_save):
         super().__init__(parent)
         self.on_save = on_save
@@ -1547,16 +1556,57 @@ class RulesEditorWidget(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
 
-        self.tabs = QTabWidget()
-        self.texts = {}
         self.kinds = ["sem_file", "estensioni", "cartelle", "ext_map_cartelle"]
-        titles = ["Regole file (regex)", "Estensioni file",
-                  "Parole chiave cartelle", "Estensioni cartelle (fallback)"]
+        titles = ["Regole file", "Estensioni file", "Parole chiave cartelle", "Estensioni cartelle"]
+
+        # toggle vista
+        toprow = QHBoxLayout()
+        hint = QLabel("Modifica le celle con doppio clic. «Vista testo» per il formato grezzo.")
+        hint.setObjectName("muted")
+        toprow.addWidget(hint)
+        toprow.addStretch(1)
+        self.btn_view = btn("</>  Vista testo avanzata", "neutral", self._toggle_view)
+        toprow.addWidget(self.btn_view)
+        lay.addLayout(toprow)
+
+        self.tabs = QTabWidget()
+        self.stacks = {}
+        self.tables = {}
+        self.texts = {}
         for kind, tit in zip(self.kinds, titles):
-            w = QPlainTextEdit()
-            w.setObjectName("rules")
-            self.texts[kind] = w
-            self.tabs.addTab(w, tit)
+            stack = QStackedWidget()
+            self.stacks[kind] = stack
+
+            # -- vista tabellare --
+            tpage = QWidget()
+            pl = QVBoxLayout(tpage)
+            pl.setContentsMargins(2, 4, 2, 2)
+            pl.setSpacing(4)
+            tb = QTableWidget(0, 3)
+            tb.setHorizontalHeaderLabels(self.HEADERS[kind])
+            tb.horizontalHeader().setSectionResizeMode(0, QHeaderView.Interactive)
+            tb.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+            tb.setColumnWidth(0, 210)
+            tb.setColumnWidth(2, 46)
+            tb.verticalHeader().setVisible(False)
+            tb.setAlternatingRowColors(True)
+            tb.setShowGrid(False)
+            self.tables[kind] = tb
+            pl.addWidget(tb, 1)
+            rowb = QHBoxLayout()
+            rowb.addWidget(btn("＋  Aggiungi riga vuota", "ghost",
+                               lambda _=False, k=kind: self._add_row(k)))
+            rowb.addStretch(1)
+            pl.addLayout(rowb)
+            stack.addWidget(tpage)
+
+            # -- vista testo --
+            txt = QPlainTextEdit()
+            txt.setObjectName("rules")
+            self.texts[kind] = txt
+            stack.addWidget(txt)
+
+            self.tabs.addTab(stack, tit)
         lay.addWidget(self.tabs, 1)
 
         bar = QHBoxLayout()
@@ -1567,7 +1617,51 @@ class RulesEditorWidget(QWidget):
         lay.addLayout(bar)
         self.fill(rules)
 
-    def fill(self, rules):
+    # ---------------- modello <-> viste ----------------
+    def _add_row(self, kind, key="", val=""):
+        tb = self.tables[kind]
+        r = tb.rowCount()
+        tb.insertRow(r)
+        ik, iv = QTableWidgetItem(key), QTableWidgetItem(val)
+        ik.setToolTip(key)
+        iv.setToolTip(val)
+        tb.setItem(r, 0, ik)
+        tb.setItem(r, 1, iv)
+        delb = btn("🗑", "ghost", lambda _=False, b=None: self._del_row(tb, b))
+        delb.setFixedWidth(34)
+        tb.setCellWidget(r, 2, delb)
+        if not key:
+            tb.editItem(tb.item(r, 0))
+
+    def _del_row(self, tb, delb):
+        for r in range(tb.rowCount()):
+            if tb.cellWidget(r, 2) is delb:
+                tb.removeRow(r)
+                return
+
+    def _model_from_tables(self):
+        model = {}
+        for kind in self.kinds:
+            tb = self.tables[kind]
+            rows = []
+            for r in range(tb.rowCount()):
+                k = (tb.item(r, 0).text() if tb.item(r, 0) else "").strip()
+                v = (tb.item(r, 1).text() if tb.item(r, 1) else "").strip()
+                if k or v:
+                    rows.append([k, v])
+            model[kind] = rows
+        return model
+
+    def _fill_tables(self, rules):
+        for kind in self.kinds:
+            tb = self.tables[kind]
+            tb.setRowCount(0)
+            for key, val in rules[kind].items():
+                if isinstance(val, list):
+                    val = ", ".join(val)
+                self._add_row(kind, key, val)
+
+    def _fill_texts(self, rules):
         for kind in self.kinds:
             self.texts[kind].setPlainText(HELP_EDITOR[kind] + "\n" + self._dump(kind, rules))
 
@@ -1575,15 +1669,46 @@ class RulesEditorWidget(QWidget):
     def _dump(kind, rules) -> str:
         lines = []
         for cat, val in rules[kind].items():
-            if kind in ("sem_file", "ext_map_cartelle"):
-                lines.append(f"{cat} ::: {val}")
-            else:
+            if isinstance(val, list):
                 lines.append(f"{cat} ::: {', '.join(val)}")
+            else:
+                lines.append(f"{cat} ::: {val}")
         return "\n".join(lines)
+
+    def fill(self, rules):
+        self._fill_tables(rules)
+        self._fill_texts(rules)
+
+    def insert_rule(self, kind, key, val):
+        """Usata dal wizard: aggiunge una regola e mostra la scheda giusta."""
+        self._add_row(kind, key, val)
+        # sincronizza anche la vista testo
+        rules = self._rules_from_rows(self._model_from_tables())
+        self._fill_texts(rules)
+        self.tabs.setCurrentIndex(self.kinds.index(kind))
+
+    # ---------------- conversione/validazione ----------------
+    @staticmethod
+    def _rules_from_rows(model):
+        rules = {}
+        for kind, rows in model.items():
+            out = {}
+            for k, v in rows:
+                if kind in ("estensioni", "cartelle"):
+                    vals = [x.strip() for x in v.split(",") if x.strip()]
+                    if kind == "estensioni":
+                        vals = [x.lower() if x.startswith(".") else "." + x.lower() for x in vals]
+                    out[k] = vals
+                else:
+                    if kind == "ext_map_cartelle":
+                        k = k.lower() if k.startswith(".") else "." + k.lower()
+                    out[k] = v
+            rules[kind] = out
+        return rules
 
     @staticmethod
     def _parse(txt, kind):
-        out = {}
+        out_rows = []
         for i, line in enumerate(txt.splitlines(), 1):
             line = line.strip()
             if not line or line.startswith("#"):
@@ -1594,29 +1719,61 @@ class RulesEditorWidget(QWidget):
             cat, val = cat.strip(), val.strip()
             if not cat or not val:
                 raise ValueError(f"Riga {i}: categoria o valore vuoti  ->  {line}")
-            if kind in ("sem_file", "ext_map_cartelle"):
-                out[cat] = val
-            else:
-                out[cat] = [v.strip() for v in val.split(",") if v.strip()]
-        return out
+            out_rows.append([cat, val])
+        return out_rows
 
-    def _collect(self):
-        rules = {}
+    def _in_text_mode(self):
+        return self.stacks[self.kinds[0]].currentIndex() == 1
+
+    def _sync_model(self):
+        """Ritorna il modello righe dalla vista attiva. Solleva ValueError se testo invalido."""
+        if self._in_text_mode():
+            model = {}
+            for kind in self.kinds:
+                model[kind] = self._parse(self.texts[kind].toPlainText(), kind)
+            return model
+        return self._model_from_tables()
+
+    def _validate_rules(self, rules):
         for kind in self.kinds:
-            rules[kind] = self._parse(self.texts[kind].toPlainText(), kind)
+            for k, v in rules[kind].items():
+                if not k or (not v and not isinstance(v, list)) or (isinstance(v, list) and not v):
+                    raise ValueError(f"Voce incompleta in '{kind}': controlla categoria e valori.")
         for cat, pat in rules["sem_file"].items():
             try:
                 re.compile(pat)
             except re.error as ex:
                 raise ValueError(f"Regex non valida in '{cat}':\n{ex}")
-        return rules
+
+    def _toggle_view(self):
+        going_text = not self._in_text_mode()
+        if going_text:
+            # aggiorna i testi dalle tabelle prima di mostrarli
+            rules = self._rules_from_rows(self._model_from_tables())
+            self._fill_texts(rules)
+        else:
+            try:
+                model = self._sync_model()
+            except ValueError as ex:
+                QMessageBox.critical(self, "Errore nel testo", str(ex))
+                return
+            rules = self._rules_from_rows(model)
+            self._fill_tables(rules)
+        for kind in self.kinds:
+            self.stacks[kind].setCurrentIndex(1 if going_text else 0)
+        self.btn_view.setText("▦  Vista guidata" if going_text else "</>  Vista testo avanzata")
 
     def _save(self):
         try:
-            rules = self._collect()
+            model = self._sync_model()
+            rules = self._rules_from_rows(model)
+            self._validate_rules(rules)
         except ValueError as ex:
             QMessageBox.critical(self, "Errore nelle regole", str(ex))
             return
+        # riallinea entrambe le viste
+        self._fill_tables(rules)
+        self._fill_texts(rules)
         self.on_save(rules)
         QMessageBox.information(self, "Regole", "Regole salvate e applicate.")
 
@@ -2185,15 +2342,15 @@ class RuleWizardDialog(QDialog):
             except re.error as ex:
                 QMessageBox.critical(self, "Regola", f"Regex non valida:\n{ex}")
                 return
-            linea = f"{cat} ::: {rx}"
+            key, val = cat, rx
         elif kind == "ext_map_cartelle":
             vals = self.valori_lista()
             if len(vals) != 1:
                 QMessageBox.warning(self, "Regola", "Per il fallback serve una sola estensione (es. .pdf).")
                 return
             ext = vals[0].lower()
-            ext = ext if ext.startswith(".") else "." + ext
-            linea = f"{ext} ::: {cat}"
+            key = ext if ext.startswith(".") else "." + ext
+            val = cat
         else:
             vals = self.valori_lista()
             if not vals:
@@ -2201,13 +2358,11 @@ class RuleWizardDialog(QDialog):
                 return
             if kind == "estensioni":
                 vals = [v.lower() if v.startswith(".") else "." + v.lower() for v in vals]
-            linea = f"{cat} ::: {', '.join(vals)}"
+            key, val = cat, ", ".join(vals)
 
-        # inserisci nella scheda corretta dell'editor e portala in primo piano
+        # inserisci nella vista strutturata e porta la scheda in primo piano
         idx = self.editor.kinds.index(kind)
-        txt = self.editor.texts[kind]
-        txt.appendPlainText(linea)
-        self.editor.tabs.setCurrentIndex(idx)
+        self.editor.insert_rule(kind, key, val)
         self.accept()
         QMessageBox.information(
             self.mw, "Regola inserita",
