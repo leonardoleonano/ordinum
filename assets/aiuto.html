@@ -1,0 +1,75 @@
+<b>Guida rapida: come riordinare in 4 passaggi</b><br>
+1. <b>Scegli la cartella</b>: usa i pulsanti rapidi <i>Download</i> o <i>Documenti</i>, oppure clicca su
+«Sfoglia…» per selezionare qualsiasi altra cartella.<br>
+2. <b>Imposta le opzioni</b>: decidi se includere file sciolti, sottocartelle, divisione per anno e controllo duplicati.<br>
+3. <b>Simula senza rischi</b>: premi <b>«Analizza cartella»</b>. L'app ti mostrerà l'anteprima esatta di ogni spostamento
+<i>senza toccare ancora nessun file</i>.<br>
+4. <b>Conferma</b>: se il risultato ti soddisfa, premi <b>«Esegui riordino»</b> per applicare le modifiche.<br><br>
+
+<b>Opzioni di organizzazione</b><br>
+• <b>File sciolti</b>: organizza i singoli file presenti nella cartella principale selezionata.<br>
+• <b>Sottocartelle</b>: analizza il nome e il contenuto di ogni sottocartella e la sposta interamente (senza svuotarla) nella categoria più adatta.<br>
+• <b>Sottocartella per anno</b>: crea automaticamente una sottocartella con l'anno (es. <i>2025</i>) dentro ogni categoria, basandosi sulla data del file.<br>
+• <b>Rileva duplicati</b>: confronta il contenuto reale dei file (SHA-256) e i nomi simili (es. «documento (1).pdf» e «documento.pdf»).
+I doppioni vengono spostati nella cartella <i>_duplicati</i> invece di creare copie inutili.<br>
+• <b>Prefisso cartelle (default «_»)</b>: tutte le cartelle create dall'app iniziano con questo simbolo.
+Durante le analisi successive, le cartelle con questo prefisso vengono ignorate: così puoi riordinare i nuovi arrivi senza toccare ciò che hai già sistemato.<br><br>
+
+<b>Come funzionano le regole nel dettaglio</b><br>
+Per ogni elemento l'app segue sempre questo ordine di priorità:<br>
+1. <b>Regole File</b> (espressioni regolari sul <i>nome</i> del file)<br>
+2. <b>Estensioni</b> (tipo di file, come fallback)<br>
+3. <b>_Altro</b> se nulla corrisponde<br><br>
+
+<b>Regole File (regex): cosa controllano</b><br>
+• Le espressioni regolari vengono cercate <b>solo nel NOME del file</b>, mai nel suo contenuto:
+l'app non apre né legge il contenuto dei documenti (fatta eccezione per il calcolo dell'impronta SHA-256
+usata per rilevare i duplicati, che non guarda né salva alcun dato leggibile).<br>
+• Il confronto è <b>case-insensitive</b>: «Fattura», «fattura» e «FATTURA» sono equivalenti.<br>
+• Le regole sono valutate <b>dall'alto verso il basso</b>: vince la prima che corrisponde.
+Se due regole contengono la stessa parola chiave, quella più in alto ha la precedenza.<br><br>
+
+<b>Legenda della sintassi regex usata</b><br>
+Le regole predefinite usano questi costrutti (sintassi standard delle regex di Python):<br>
+• <code>(?:^|[^a-z0-9])</code> e <code>(?:[^a-z0-9]|$)</code> — <b>delimitatori di parola</b>: racchiudono le parole chiave
+per evitare falsi positivi. Così «fattura» corrisponde a «fattura_enel.pdf» ma non a «fatturazione_automatica.xlsx».
+I separatori riconosciuti sono spazio, <code>_</code> e <code>-</code>.<br>
+• <code>fattur[ae]</code> — la classe <code>[ae]</code> significa «una lettera tra quelle elencate»: copre sia «fattura» che «fatture».<br>
+• <code>[\s_-]?</code> — un separatore <b>opzionale</b> (spazio, underscore o trattino): «nota[_\s-]?credito» trova «nota_credito», «nota-credito», «nota credito» e «notacredito».<br>
+• <code>parola1|parola2</code> — la barra verticale significa «oppure»: elenca alternative nella stessa regola.<br>
+• <code>\d{4}</code> — esattamente 4 cifre numeriche (es. usato per «cu_2024»). <code>\d{4,}</code> = almeno 4 cifre.<br>
+• <code>^</code> all'inizio della regola — ancora la corrispondenza all'inizio del nome (es. «^img\d» trova solo file che iniziano con «img1234…», tipici delle foto da smartphone).<br>
+• <code>testo[aà]</code> — utile per accentate: «universit[aà]» copre sia «universita» che «università».<br><br>
+
+<b>Estensioni: il fallback</b><br>
+Se nessuna regola File corrisponde, il file viene classificato in base all'estensione
+(.pdf → _PDF, .jpg → _Immagini, …). Le estensioni vanno scritte minuscole e col punto.<br><br>
+
+<b>Regole Cartelle (parole chiave): cosa controllano</b><br>
+Quando organizzi le <b>sottocartelle</b>, l'app assegna un punteggio a ogni categoria:<br>
+• <b>+6 punti</b> per ogni parola chiave trovata nel <b>nome della cartella</b>;<br>
+• <b>+1 punto</b> per ogni parola chiave trovata nel <b>nome dei file contenuti</b> (ricorsivamente).<br>
+Vince la categoria col punteggio più alto. Anche qui si guardano <b>solo i nomi</b>, mai il contenuto dei file.<br>
+Se nessuna parola chiave corrisponde, la cartella viene classificata per l'estensione prevalente dei file che contiene
+(es. una cartella piena di .pdf finisce in _PDF); se è vuota va in <i>_Altro/Cartelle_Vuote</i>.<br>
+<i>Nota:</i> le parole chiave di 4 caratteri o meno vengono cercate come <b>parola intera</b>
+(per evitare che «730» o «api» compaiano dentro altre parole); quelle più lunghe anche come parte di parola
+(es. «fattur» trova «fattura», «fatture», «fatturazione»).<br><br>
+
+<b>Personalizzare le regole</b><br>
+• Vai nella scheda <b>Regole</b> per aggiungere o modificare le tue categorie usando il formato: <code>CATEGORIA ::: valori</code> (una regola per riga).<br>
+• Puoi creare sottocartelle usando la barra «/» (es. <i>_Lavoro/Fatture</i>).<br>
+• Tutte le modifiche vengono salvate nel file <i>regole.json</i> nella cartella dell'app. Con «Ripristina default» torni in qualsiasi momento alle impostazioni iniziali.<br><br>
+
+<b>Creare regole su misura con l'Intelligenza Artificiale</b><br>
+Hai molti file particolari e non vuoi scrivere le regole a mano? Usa la funzione <b>Report per IA</b>:<br>
+1. Genera il report con l'elenco anonimo dei tuoi file e copialo.<br>
+2. Incollalo in ChatGPT, Claude o Gemini (il testo include già il prompt con le istruzioni).<br>
+3. Copia la risposta dell'IA e premi <b>«Incolla»</b> nel riquadro a destra (l'app estrarrà automaticamente il codice JSON anche se c'è testo attorno).<br>
+4. Premi <b>«Applica e salva»</b> per attivare subito le nuove regole.<br><br>
+
+<b>Legenda e sicurezza</b><br>
+• Nell'anteprima, i duplicati sono evidenziati in <span style='color:#B8860B'><b>ambra</b></span>, mentre gli elementi saltati o non spostabili sono in <span style='color:#C0392B'><b>rosso</b></span>.<br>
+• Se nella cartella di destinazione esiste già un file con lo stesso nome (ma contenuto diverso), non viene mai sovrascritto: viene rinominato aggiungendo <i>_copiaN</i>.<br>
+• File temporanei o download incompleti (.tmp, .crdownload…) vengono raccolti in <i>_Temporanei_Da_Eliminare</i> così puoi controllarli prima di cestinarli.<br>
+• Ogni operazione viene registrata nel file <i>_log_riordino_*.txt</i> dentro la cartella elaborata (consultabile anche nella scheda <b>Log</b>).

@@ -207,6 +207,19 @@ def rules_file_path() -> Path:
     return base / "regole.json"
 
 
+def carica_testo_aiuto() -> str:
+    """Testo della pagina Aiuto: aiuto.html accanto all'exe ha la priorita',
+    altrimenti si usa la versione incorporata negli assets."""
+    base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
+    for p in (base / "aiuto.html", base / "assets" / "aiuto.html"):
+        if p.exists():
+            try:
+                return p.read_text(encoding="utf-8")
+            except OSError:
+                pass
+    return "<b>Aiuto</b><br>File aiuto.html non trovato."
+
+
 def default_rules():
     """Regole di fabbrica incorporate nell'eseguibile."""
     import json
@@ -1644,55 +1657,7 @@ class AiutoPage(QWidget):
         t.setObjectName("h1")
         root.addWidget(t)
         f, lay = card_layout(root)
-        testo = QLabel(
-            "<b>Flusso base</b><br>"
-            "1. Seleziona la cartella da organizzare: scrivi il percorso, usa «Sfoglia…» oppure i bottoni rapidi "
-            "<i>Download</i> / <i>Documenti</i>.<br>"
-            "2. Scegli cosa organizzare e quali regole attivare.<br>"
-            "3. Premi <b>«Analizza cartella»</b>: nessun file viene spostato — vedi l'anteprima completa di cosa accadrebbe.<br>"
-            "4. Se l'anteprima ti convince, premi <b>«Esegui riordino»</b> per spostare davvero.<br><br>"
-
-            "<b>Cosa organizzare</b><br>"
-            "• <i>File sciolti nella cartella</i>: i file direttamente nella cartella scelta.<br>"
-            "• <i>Sottocartelle</i>: le cartelle vengono classificate e spostate interamente "
-            "(analizzando nome e contenuto).<br>"
-            "• <i>Sottocartella per anno</i>: dentro ogni categoria i file finiscono in una sottocartella "
-            "con l'anno (es. 2025), ricavato dalla data di modifica.<br>"
-            "• <i>Rileva duplicati</i>: file con stesso contenuto (SHA-256) e stesso nome normalizzato "
-            "(es. «file (1).pdf» = «file.pdf») vanno in <i>_duplicati</i> invece di essere copiati due volte.<br>"
-            "• <i>Prefisso cartelle</i>: le cartelle di destinazione iniziano con questo prefisso (default «_»). "
-            "Le cartelle col prefisso non vengono mai riorganizzate, così puoi rianalizzare senza spostare ciò che è già a posto.<br><br>"
-
-            "<b>Regole</b><br>"
-            "• <i>File</i>: categorie riconosciute dal nome del file con espressioni regolari "
-            "(es. «fattura…», «boarding pass…»). Hanno priorità sulle estensioni.<br>"
-            "• <i>Estensioni</i>: classificazione per tipo di file (.pdf, .jpg, .zip…) usata come fallback.<br>"
-            "• <i>Cartelle</i>: parole chiave per classificare le sottocartelle.<br>"
-            "Attiva/disattiva le singole categorie con le checkbox (scroll dentro la scheda). "
-            "«Tutte»/«Nessuna» agiscono sulla scheda aperta.<br><br>"
-
-            "<b>Personalizzare le regole</b><br>"
-            "• Pagina <i>Regole</i>: editor integrato, un rigo per regola nel formato «CATEGORIA ::: valori». "
-            "Le modifiche si salvano in <i>regole.json</i> accanto alla app.<br>"
-            "• Le categorie possono creare sottocartelle con «/» (es. _Lavoro/Documenti).<br>"
-            "• «Ripristina default» torna alle regole originali.<br><br>"
-
-            "<b>Report per IA</b><br>"
-            "1. Genera il report con l'elenco dei file della cartella.<br>"
-            "2. Copialo e incollalo in un'IA (ChatGPT, Claude…): contiene già le istruzioni.<br>"
-            "3. Incolla la risposta dell'IA nel pannello destro (pulsante «Incolla») — anche con testo "
-            "o markdown intorno, il JSON viene estratto — oppure carica il file.<br>"
-            "4. «Applica e salva» valida le regole e le attiva subito.<br><br>"
-
-            "<b>Altre note</b><br>"
-            "• Duplicati in <span style='color:#B8860B'>ambra</span>, elementi saltati in "
-            "<span style='color:#C0392B'>rosso</span> nell'anteprima.<br>"
-            "• Il log (collassabile in basso o completo nella pagina Log) viene salvato come "
-            "<i>_log_riordino_*.txt</i> nella cartella organizzata.<br>"
-            "• I file temporanei (.tmp, .crdownload…) finiscono in <i>_Temporanei_Da_Eliminare</i>: "
-            "controllali prima di cancellarli.<br>"
-            "• In caso di nomi uguali nella destinazione, viene aggiunto il suffisso «_copiaN»."
-        )
+        testo = QLabel(carica_testo_aiuto())
         testo.setWordWrap(True)
         testo.setTextFormat(Qt.RichText)
         scroll = QScrollArea()
