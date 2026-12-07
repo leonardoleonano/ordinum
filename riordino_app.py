@@ -289,8 +289,77 @@ def match_keyword(kw: str, text: str) -> bool:
     return kw in text
 
 
-def categoria_file(ext: str, filename: str, sem_attive, ext_attive, rc):
-    """Restituisce (categoria, motivo). rc = regole compilate."""
+# ==============================================================================
+# SCANSIONE CONTENUTO (opzionale)
+# ==============================================================================
+EXT_SCANNABILI = {".pdf", ".docx", ".txt", ".csv", ".md", ".html", ".xml", ".json", ".eml"}
+MAX_SCAN_BYTES = 20 * 1024 * 1024   # oltre 20 MB: salta la scansione contenuto
+MAX_CHARS_TESTO = 10000             # caratteri massimi analizzati per i testi
+MAX_PAGINE_PDF = 2                  # pagine massime estratte dai PDF
+
+
+def estrai_testo_pdf(path: Path, max_pagine: int = MAX_PAGINE_PDF) -> str:
+    """Prime pagine di un PDF. Errori (password, corrotto, scansione) -> stringa vuota."""
+    try:
+        PdfReader = None
+        try:
+            from pypdf import PdfReader  # type: ignore
+        except ImportError:
+            try:
+                from PyPDF2 import PdfReader  # type: ignore  # vecchio nome pacchetto
+            except ImportError:
+                pass
+        if PdfReader is not None:
+            reader = PdfReader(to_win_long_path(path))
+            out = []
+            for page in reader.pages[:max_pagine]:
+                out.append(page.extract_text() or "")
+            return "\n".join(out)[:MAX_CHARS_TESTO]
+        try:
+            import fitz  # type: ignore  # PyMuPDF, se presente
+        except ImportError:
+            return ""
+        with fitz.open(to_win_long_path(path)) as doc:
+            return "\n".join(
+                doc[i].get_text() for i in range(min(max_pagine, len(doc)))
+            )[:MAX_CHARS_TESTO]
+    except Exception:
+        return ""
+
+
+def estrai_testo_docx(path: Path) -> str:
+    """Testo dei primi paragrafi di un .docx letto come zip (nessuna dipendenza)."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(to_win_long_path(path)) as z:
+            xml = z.read("word/document.xml").decode("utf-8", errors="replace")
+    except Exception:
+        return ""
+    # spaziatura al posto dei tag, poi compatta: sufficiente per la ricerca di keyword
+    testo = re.sub(r"<[^>]+>", " ", xml)
+    testo = re.sub(r"\s+", " ", testo)
+    return testo[:MAX_CHARS_TESTO]
+
+
+def estrai_testo_file(path: Path) -> str:
+    """Estrae un campione di testo dal file in base all'estensione. Mai eccezioni."""
+    ext = path.suffix.lower()
+    if ext == ".pdf":
+        return estrai_testo_pdf(path)
+    if ext == ".docx":
+        return estrai_testo_docx(path)
+    try:
+        with open(to_win_long_path(path), "rb") as f:
+            raw = f.read(65536)
+    except OSError:
+        return ""
+    return raw.decode("utf-8", errors="replace")[:MAX_CHARS_TESTO]
+
+
+def categoria_file(ext: str, filename: str, sem_attive, ext_attive, rc,
+                   path=None, scan_content: bool = False):
+    """Restituisce (categoria, motivo). rc = regole compilate.
+    Cascata: regex sul nome -> (opz.) regex sul contenuto -> fallback estensione."""
     ext_lower = ext.lower()
     tmp_exts = rc["categorie_ext"].get("_Temporanei_Da_Eliminare", set())
     if (
@@ -300,9 +369,25 @@ def categoria_file(ext: str, filename: str, sem_attive, ext_attive, rc):
         or (ext_lower in tmp_exts and "_Temporanei_Da_Eliminare" in ext_attive)
     ):
         return "_Temporanei_Da_Eliminare", "File temporaneo/scarto"
+
+    # 1. regex sul nome del file (priorita' massima)
     for cat, regex in rc["sem"].items():
         if cat in sem_attive and regex.search(filename):
             return cat, "Regola semantica sul nome"
+
+    # 2. opzionale: regex sul contenuto (solo whitelist, entro il cap dimensionale)
+    if scan_content and path is not None and ext_lower in EXT_SCANNABILI:
+        try:
+            if path.stat().st_size <= MAX_SCAN_BYTES:
+                testo = estrai_testo_file(path)
+                if testo:
+                    for cat, regex in rc["sem"].items():
+                        if cat in sem_attive and regex.search(testo):
+                            return cat, "Regola semantica sul contenuto"
+        except OSError:
+            pass
+
+    # 3. fallback per estensione
     cat = rc["ext_map"].get(ext_lower)
     if cat and cat in ext_attive:
         return cat, f"Estensione {ext_lower}"
@@ -387,7 +472,8 @@ def _destinazione_unica(dest_dir: Path, name: str, simulate: set):
 
 def _piano_file(item: Path, root: Path, opts, rc, file_visti, simulate):
     ext = item.suffix
-    cat, motivo = categoria_file(ext, item.name, opts["sem_attive"], opts["ext_attive"], rc)
+    cat, motivo = categoria_file(ext, item.name, opts["sem_attive"], opts["ext_attive"], rc,
+                                 path=item, scan_content=opts.get("scan_content", False))
     anno = str(datetime.fromtimestamp(item.stat().st_mtime).year) if opts["use_year"] else ""
 
     azione = "move"
@@ -966,6 +1052,7 @@ class MainWindow(QMainWindow):
             "fld_attive": {c for c, cb in p.tab_cart.boxes.items() if cb.isChecked()},
             "rules": self.rules,
             "prefix": (p.prefix_edit.text().strip() or "_"),
+            "scan_content": p.chk_content.isChecked(),
         }
 
     def validate(self):
@@ -1240,6 +1327,13 @@ class OrganizzaPage(QWidget):
         lay.addWidget(sepw)
         lay.addWidget(self.chk_year)
         lay.addWidget(self.chk_dup)
+        self.chk_content = QCheckBox("Analizza contenuto documenti (lento)")
+        self.chk_content.setChecked(False)
+        self.chk_content.setToolTip(
+            "Se il nome non corrisponde a nessuna regola, cerca le parole chiave\n"
+            "nelle prime pagine di pdf/docx/txt/csv/md/html/xml/json/eml.\n"
+            "Più accurato ma più lento.")
+        lay.addWidget(self.chk_content)
         prow = QHBoxLayout()
         plab = QLabel("Prefisso cartelle")
         plab.setObjectName("muted")

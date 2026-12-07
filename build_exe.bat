@@ -16,7 +16,7 @@ if errorlevel 1 (
 )
 
 echo Installazione/aggiornamento dipendenze (PyInstaller, PySide6)...
-python -m pip install --upgrade pyinstaller pyside6
+python -m pip install --upgrade pyinstaller pyside6 pypdf
 if errorlevel 1 (
     echo [ERRORE] Installazione dipendenze fallita.
     pause

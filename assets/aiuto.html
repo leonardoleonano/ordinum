@@ -22,9 +22,14 @@ Per ogni elemento l'app segue sempre questo ordine di priorità:<br>
 3. <b>_Altro</b> se nulla corrisponde<br><br>
 
 <b>Regole File (regex): cosa controllano</b><br>
-• Le espressioni regolari vengono cercate <b>solo nel NOME del file</b>, mai nel suo contenuto:
-l'app non apre né legge il contenuto dei documenti (fatta eccezione per il calcolo dell'impronta SHA-256
-usata per rilevare i duplicati, che non guarda né salva alcun dato leggibile).<br>
+• Le espressioni regolari vengono cercate <b>nel NOME del file</b>. Opzionalmente (checkbox
+«Analizza contenuto documenti», disattivata di default) se il nome non corrisponde a nessuna regola
+l'app cerca le parole chiave anche <b>nel contenuto</b> — solo dei formati testuali
+(.pdf, .docx, .txt, .csv, .md, .html, .xml, .json, .eml), leggendo al massimo le prime 2 pagine
+di un PDF, i primi paragrafi di un .docx o i primi 10.000 caratteri degli altri testi, e mai oltre 20 MB.
+File protetti, corrotti o PDF scansionati senza testo vengono saltati silenziosamente e ricadono
+sulla classificazione per estensione. L'impronta SHA-256 usata per i duplicati non legge né salva
+alcun dato leggibile.<br>
 • Il confronto è <b>case-insensitive</b>: «Fattura», «fattura» e «FATTURA» sono equivalenti.<br>
 • Le regole sono valutate <b>dall'alto verso il basso</b>: vince la prima che corrisponde.
 Se due regole contengono la stessa parola chiave, quella più in alto ha la precedenza.<br><br>
