@@ -1,0 +1,37 @@
+name: Build ORDINUM.exe
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-build.txt
+
+      - name: Installa dipendenze
+        run: pip install -r requirements-build.txt
+
+      - name: Compila con PyInstaller
+        run: |
+          python -m PyInstaller --onefile --noconsole --clean `
+            --name ORDINUM `
+            --icon "assets\ordinum.ico" `
+            --splash "assets\splash.png" `
+            --add-data "assets;assets" `
+            riordino_app.py
+
+      - name: Carica artefatto
+        uses: actions/upload-artifact@v4
+        with:
+          name: ORDINUM-exe
+          path: dist/ORDINUM.exe
+          retention-days: 30
