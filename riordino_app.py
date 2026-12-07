@@ -1535,7 +1535,7 @@ class RegolePage(QWidget):
 
         f, lay = card_layout(root)
         root.layout().setStretchFactor(f, 1)
-        self.editor = RulesEditorWidget(f, mw.rules, mw.on_rules_saved)
+        self.editor = RulesEditorWidget(f, mw.rules, mw.on_rules_saved, mw)
         lay.addWidget(self.editor)
 
 
@@ -1549,9 +1549,10 @@ class RulesEditorWidget(QWidget):
         "ext_map_cartelle": ["Estensione", "Categoria di destinazione", ""],
     }
 
-    def __init__(self, parent, rules, on_save):
+    def __init__(self, parent, rules, on_save, mw=None):
         super().__init__(parent)
         self.on_save = on_save
+        self.mw = mw
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
@@ -1587,7 +1588,7 @@ class RulesEditorWidget(QWidget):
             tb.horizontalHeader().setSectionResizeMode(0, QHeaderView.Interactive)
             tb.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
             tb.setColumnWidth(0, 210)
-            tb.setColumnWidth(2, 46)
+            tb.setColumnWidth(2, 70)
             tb.verticalHeader().setVisible(False)
             tb.setAlternatingRowColors(True)
             tb.setShowGrid(False)
@@ -1627,17 +1628,63 @@ class RulesEditorWidget(QWidget):
         iv.setToolTip(val)
         tb.setItem(r, 0, ik)
         tb.setItem(r, 1, iv)
+        actw = QWidget()
+        al = QHBoxLayout(actw)
+        al.setContentsMargins(2, 0, 2, 0)
+        al.setSpacing(0)
+        editb = btn("✎", "ghost", lambda _=False, b=None: self._edit_row(tb, b))
+        editb.setFixedWidth(30)
+        editb.setToolTip("Modifica nel wizard guidato")
         delb = btn("🗑", "ghost", lambda _=False, b=None: self._del_row(tb, b))
-        delb.setFixedWidth(34)
-        tb.setCellWidget(r, 2, delb)
+        delb.setFixedWidth(30)
+        delb.setToolTip("Elimina riga")
+        al.addWidget(editb)
+        al.addWidget(delb)
+        tb.setCellWidget(r, 2, actw)
         if not key:
             tb.editItem(tb.item(r, 0))
 
     def _del_row(self, tb, delb):
+        kind = self._kind_of_table(tb)
         for r in range(tb.rowCount()):
-            if tb.cellWidget(r, 2) is delb:
+            cell = tb.cellWidget(r, 2)
+            if cell is not None and delb in cell.findChildren(QPushButton):
                 tb.removeRow(r)
+                self._sync_texts_from_tables()
                 return
+
+    def _kind_of_table(self, tb):
+        for k, t in self.tables.items():
+            if t is tb:
+                return k
+        return self.kinds[0]
+
+    def _edit_row(self, tb, editb):
+        kind = self._kind_of_table(tb)
+        for r in range(tb.rowCount()):
+            cell = tb.cellWidget(r, 2)
+            if cell is not None and editb in cell.findChildren(QPushButton):
+                key = tb.item(r, 0).text() if tb.item(r, 0) else ""
+                val = tb.item(r, 1).text() if tb.item(r, 1) else ""
+                parent = self.mw if self.mw is not None else self.window()
+                RuleWizardDialog(parent, self, edit=(kind, r, key, val)).exec()
+                return
+
+    def update_rule(self, kind, row, key, val):
+        """Usata dal wizard in modalita' modifica."""
+        tb = self.tables[kind]
+        if 0 <= row < tb.rowCount():
+            ik, iv = QTableWidgetItem(key), QTableWidgetItem(val)
+            ik.setToolTip(key)
+            iv.setToolTip(val)
+            tb.setItem(row, 0, ik)
+            tb.setItem(row, 1, iv)
+        self._sync_texts_from_tables()
+        self.tabs.setCurrentIndex(self.kinds.index(kind))
+
+    def _sync_texts_from_tables(self):
+        rules = self._rules_from_rows(self._model_from_tables())
+        self._fill_texts(rules)
 
     def _model_from_tables(self):
         model = {}
@@ -1682,9 +1729,7 @@ class RulesEditorWidget(QWidget):
     def insert_rule(self, kind, key, val):
         """Usata dal wizard: aggiunge una regola e mostra la scheda giusta."""
         self._add_row(kind, key, val)
-        # sincronizza anche la vista testo
-        rules = self._rules_from_rows(self._model_from_tables())
-        self._fill_texts(rules)
+        self._sync_texts_from_tables()
         self.tabs.setCurrentIndex(self.kinds.index(kind))
 
     # ---------------- conversione/validazione ----------------
@@ -2141,11 +2186,12 @@ class RuleWizardDialog(QDialog):
         ("ext_map_cartelle", "Estensione cartella (fallback)", "Cartella classificata in base all'estensione prevalente dei file contenuti."),
     ]
 
-    def __init__(self, mw, editor):
+    def __init__(self, mw, editor, edit=None):
         super().__init__(mw)
         self.mw = mw
         self.editor = editor
-        self.setWindowTitle("Nuova regola guidata")
+        self.edit = edit  # tupla (kind, row, key, val) in modalita' modifica
+        self.setWindowTitle("Modifica regola" if edit else "Nuova regola guidata")
         self.setMinimumWidth(560)
 
         root = QVBoxLayout(self)
@@ -2229,6 +2275,21 @@ class RuleWizardDialog(QDialog):
         bar.addStretch(1)
         bar.addWidget(btn("Annulla", "neutral", self.reject))
         root.addLayout(bar)
+
+        if edit:
+            kind_e, row_e, key_e, val_e = edit
+            self.radios[kind_e].setChecked(True)
+            for rb in self.radios.values():
+                rb.setEnabled(False)  # in modifica il tipo resta quello originale
+            if kind_e == "ext_map_cartelle":
+                self.ed_cat.setText(val_e)
+                self.ed_val.setText(key_e)
+            else:
+                self.ed_cat.setText(key_e)
+                self.ed_val.setText(val_e)
+            if kind_e == "sem_file":
+                self.rb_avanzata.setChecked(True)
+            self.btn_insert.setText("✔  Salva modifica")
         self._refresh()
 
     # ---- helpers ----
@@ -2360,13 +2421,17 @@ class RuleWizardDialog(QDialog):
                 vals = [v.lower() if v.startswith(".") else "." + v.lower() for v in vals]
             key, val = cat, ", ".join(vals)
 
-        # inserisci nella vista strutturata e porta la scheda in primo piano
+        # inserisci/aggiorna nella vista strutturata e porta la scheda in primo piano
         idx = self.editor.kinds.index(kind)
-        self.editor.insert_rule(kind, key, val)
+        if self.edit:
+            self.editor.update_rule(kind, self.edit[1], key, val)
+        else:
+            self.editor.insert_rule(kind, key, val)
         self.accept()
         QMessageBox.information(
-            self.mw, "Regola inserita",
-            f"La regola è stata aggiunta nella scheda «{self.editor.tabs.tabText(idx)}».\n"
+            self.mw, "Modifica regola" if self.edit else "Regola inserita",
+            f"La regola è stata {'aggiornata' if self.edit else 'aggiunta'} nella scheda "
+            f"«{self.editor.tabs.tabText(idx)}».\n"
             "Premi «Salva e applica» per attivarla.")
 
 
