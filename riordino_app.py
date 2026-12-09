@@ -617,16 +617,40 @@ Requisiti:
 - cartelle: parole chiave minuscole; quelle <= 4 caratteri sono cercate come
   parola intera.
 - Estensioni sempre minuscole e con il punto.
-- Restituisci SOLO il JSON, senza testo aggiuntivo.
+
+Domande a cui rispondere PRIMA del JSON (2-3 righe ciascuna):
+1. CARTELLE DI DESTINAZIONE ESISTENTI: nella sezione omonima trovi le cartelle
+   col prefisso "@@PREF@@" gia' presenti (create da riordini precedenti). Per
+   ciascuna valuta se il contenuto e' coerente: indica se MANTENERLA cosi',
+   oppure se il contenuto andrebbe redistribuito in altre categorie (e quali),
+   oppure se la categoria va rinominata/accorpata nelle regole che proporrai.
+2. FILE TEMPORANEI: nella sezione omonima trovi i file temporanei/residuali
+   (.tmp, .bak, .log, download parziali...). Indica se consigli di ELIMINARLI
+   tutti, solo alcuni tipi, o conservarli, motivando in una riga.
+
+Formato della risposta: prima le due risposte in testo semplice, poi il JSON
+delle regole in un blocco ```json ... ``` (la app lo estrae automaticamente).
 ================================================================================
 CONTENUTO DELLA CARTELLA: @@ROOT@@
 ================================================================================
 """
 
 
-def genera_report_ia(root: Path, max_nomi_file: int = 400, max_file_per_cartella: int = 30) -> str:
-    """Crea un report testuale della cartella + prompt per far proporre regole a un'IA."""
-    files, dirs = [], []
+def estensioni_temporanee():
+    """Estensioni dei file temporanei/residuali (dalla categoria predefinita)."""
+    try:
+        return set(default_rules()["estensioni"].get("_Temporanei_Da_Eliminare",
+                     [".tmp", ".bak", ".log", ".old", ".part", ".crdownload", ".download", ".swp"]))
+    except Exception:
+        return {".tmp", ".bak", ".log", ".old", ".part", ".crdownload", ".download", ".swp"}
+
+
+def genera_report_ia(root: Path, prefix: str = "_", max_nomi_file: int = 400,
+                     max_file_per_cartella: int = 30, max_temp: int = 40) -> str:
+    """Crea un report testuale della cartella + prompt per far proporre regole a un'IA.
+    Include le cartelle di destinazione gia' esistenti (prefisso) e i file temporanei."""
+    prefix = prefix or "_"
+    files, dirs, dest_dirs = [], [], []
     ext_count = Counter()
     for e in sorted(root.iterdir(), key=lambda x: x.name.lower()):
         try:
@@ -634,11 +658,14 @@ def genera_report_ia(root: Path, max_nomi_file: int = 400, max_file_per_cartella
                 files.append(e)
                 ext_count[e.suffix.lower() or "(nessuna)"] += 1
             elif e.is_dir():
-                dirs.append(e)
+                if e.name.startswith(prefix):
+                    dest_dirs.append(e)
+                else:
+                    dirs.append(e)
         except OSError:
             pass
 
-    out = [PROMPT_IA.replace("@@ROOT@@", str(root))]
+    out = [PROMPT_IA.replace("@@ROOT@@", str(root)).replace("@@PREF@@", prefix)]
     out.append(f"FILE SCIOLTI ({len(files)} totali)")
     out.append("Estensioni: " + (", ".join(f"{e}:{n}" for e, n in ext_count.most_common()) or "-"))
     out.append("")
@@ -647,6 +674,25 @@ def genera_report_ia(root: Path, max_nomi_file: int = 400, max_file_per_cartella
         out.append(f"(mostrati {max_nomi_file} nomi su {len(nomi)})")
     out.extend(nomi[:max_nomi_file])
     out.append("")
+
+    out.append(f"CARTELLE DI DESTINAZIONE ESISTENTI col prefisso '{prefix}' ({len(dest_dirs)} totali)")
+    if not dest_dirs:
+        out.append("(nessuna: la cartella non e' ancora stata riordinata)")
+    for d in dest_dirs:
+        n_file, ext_c = 0, Counter()
+        esempi = []
+        for _, _, fl in os.walk(d):
+            n_file += len(fl)
+            for fn in fl:
+                ext_c[Path(fn).suffix.lower()] += 1
+                if len(esempi) < 15:
+                    esempi.append(fn)
+        top = ", ".join(f"{e}:{n}" for e, n in ext_c.most_common(4))
+        out.append(f"[DEST] {d.name}  ({n_file} file; {top or 'vuota'})")
+        for fn in esempi:
+            out.append(f"       - {fn}")
+    out.append("")
+
     out.append(f"SOTTOCARTELLE ({len(dirs)} totali)")
     for d in dirs:
         n_file, ext_c = 0, Counter()
@@ -663,6 +709,31 @@ def genera_report_ia(root: Path, max_nomi_file: int = 400, max_file_per_cartella
                 break
         for fn in esempi[:max_file_per_cartella]:
             out.append(f"      - {fn}")
+    out.append("")
+
+    # file temporanei/residuali: scansione ricorsiva di tutta la cartella
+    ext_temp = estensioni_temporanee()
+    temp_count, temp_size, temp_esempi = Counter(), 0, []
+    for dp, _, fl in os.walk(root):
+        for fn in fl:
+            if Path(fn).suffix.lower() in ext_temp:
+                temp_count[Path(fn).suffix.lower()] += 1
+                try:
+                    temp_size += (Path(dp) / fn).stat().st_size
+                except OSError:
+                    pass
+                if len(temp_esempi) < max_temp:
+                    temp_esempi.append(str((Path(dp) / fn).relative_to(root)))
+    n_temp = sum(temp_count.values())
+    out.append(f"FILE TEMPORANEI/RESIDUALI ({n_temp} totali, {fmt_size(temp_size)})")
+    if not n_temp:
+        out.append("(nessuno trovato)")
+    else:
+        out.append("Per estensione: " + ", ".join(f"{e}:{n}" for e, n in temp_count.most_common()))
+        for rel in temp_esempi:
+            out.append(f"      - {rel}")
+        if n_temp > max_temp:
+            out.append(f"      (... altri {n_temp - max_temp})")
     return "\n".join(out)
 
 
@@ -1150,7 +1221,8 @@ class MainWindow(QMainWindow):
 
         def worker():
             try:
-                self.queue.put(("done_report", genera_report_ia(root)))
+                pref = self.page_organizza.prefix_edit.text().strip() or "_"
+                self.queue.put(("done_report", genera_report_ia(root, pref)))
             except Exception as ex:
                 self.queue.put(("fatal", str(ex)))
 
