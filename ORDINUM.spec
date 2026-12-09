@@ -35,11 +35,14 @@ BLOCCA_BINARI = (
     "qtuiotouchplugin", "qtvirtualkeyboardplugin",
     "qdirect2d",                             # piattaforma alternativa: resta qwindows
     "qtiff.dll", "qpdf.dll", "qsvg",         # imageformat mai usati (icone solo png/ico)
-    "_tcl_data", "_tk_data", "tcl86t", "tk86t",  # runtime tcl/tk della vecchia GUI
+    # NOTA: tcl86t/tk86t e i dati _tcl/_tk NON vanno rimossi: sono il runtime
+    # della splash screen di PyInstaller, non la vecchia GUI tkinter.
 )
 
-# OpenSSL di Qt (non le copie -x64 di CPython, che servono a hashlib per lo SHA-256)
-BINARI_ESATTI_DA_RIMUOVERE = {"libcrypto-3.dll", "libssl-3.dll"}
+# OpenSSL delle librerie Qt (versioni -x64 trascinate dai plugin TLS, rimossi).
+# ATTENZIONE: libcrypto-3.dll/libssl-3.dll senza suffisso sono di CPython e servono
+# a hashlib per lo SHA-256 dei duplicati — non vanno mai rimosse.
+BINARI_ESATTI_DA_RIMUOVERE = {"libcrypto-3-x64.dll", "libssl-3-x64.dll"}
 
 
 def _tenere_binario(entry):
@@ -55,19 +58,10 @@ def _tenere_dati(entry):
     return not entry[0].lower().startswith(("_tcl_data", "_tk_data"))
 
 
-import sys as _sys, os as _os
-_extra_bin = []
-for _f in ("libcrypto-3-x64.dll", "libssl-3-x64.dll"):
-    for _dir in (_os.path.join(_sys.base_prefix, "DLLs"), _sys.base_prefix):
-        _p = _os.path.join(_dir, _f)
-        if _os.path.exists(_p):
-            _extra_bin.append((_p, "."))
-            break
-
 a = Analysis(
     ['riordino_app.py'],
     pathex=[],
-    binaries=_extra_bin,
+    binaries=[],
     datas=[('assets', 'assets')],
     hiddenimports=[],
     hookspath=[],
