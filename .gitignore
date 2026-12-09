@@ -2,6 +2,7 @@ __pycache__/
 build/
 dist/
 *.spec
+!ORDINUM.spec
 *.pyc
 _log_riordino_*.txt
 ORDINUM.exe

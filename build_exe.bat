@@ -25,12 +25,7 @@ if errorlevel 1 (
 
 echo.
 echo Compilazione in corso (richiede alcuni minuti)...
-python -m PyInstaller --onefile --noconsole --clean ^
-    --name ORDINUM ^
-    --icon "assets\ordinum.ico" ^
-    --splash "assets\splash.png" ^
-    --add-data "assets;assets" ^
-    riordino_app.py
+python -m PyInstaller ORDINUM.spec --clean --noconfirm
 if errorlevel 1 (
     echo [ERRORE] Build fallita.
     pause
