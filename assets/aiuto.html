@@ -92,6 +92,22 @@ e se eliminare i temporanei, prima di proporre le regole.<br>
 3. Copia la risposta dell'IA e premi <b>«Incolla»</b> nel riquadro a destra (l'app estrarrà automaticamente il codice JSON anche se c'è testo attorno).<br>
 4. Premi <b>«Applica e salva»</b> per attivare subito le nuove regole.<br><br>
 
+<b>La manutenzione consigliata dall'IA</b><br>
+Oltre alle regole, l'IA può proporre <b>azioni di manutenzione</b> sulle cartelle esistenti.
+Dopo aver applicato le regole si apre un'anteprima (dry-run) con caselle di spunta già attive —
+nulla è ancora stato toccato: deseleziona ciò che non vuoi e premi <b>«Esegui manutenzione consigliata»</b>.
+Le azioni possibili:<br>
+• <b>Accorpa cartelle</b> — unisce il contenuto di una cartella in un'altra (le collisioni sono gestite
+col suffisso <i>_copiaN</i>); la cartella d'origine viene rimossa solo se resta vuota.<br>
+• <b>Rielabora cartelle</b> — eccezione mirata: anche se le cartelle col prefisso normalmente non vengono
+toccate, quelle elencate vengono riaperte e i file rismistati con le nuove regole; le sottocartelle
+rimaste vuote vengono pulite.<br>
+• <b>Elimina vuote</b> — rimuove solo cartelle verificate vuote al momento dell'esecuzione
+(zero rischi: se contengono anche un solo file vengono saltate).<br>
+• <b>Pulizia temporanei</b> — sposta nel <b>Cestino di Windows</b> (recuperabili!) solo le estensioni
+indicate dall'IA, saltando i percorsi protetti (es. <i>_files</i> delle pagine web salvate).
+Se send2trash non è disponibile, i file vengono spostati nella cartella di recupero <i>_Cestino_ORDINUM</i>.<br><br>
+
 <b>Legenda e sicurezza</b><br>
 • Nell'anteprima, i duplicati sono evidenziati in <span style='color:#B8860B'><b>ambra</b></span>, mentre gli elementi saltati o non spostabili sono in <span style='color:#C0392B'><b>rosso</b></span>.<br>
 • Se nella cartella di destinazione esiste già un file con lo stesso nome (ma contenuto diverso), non viene mai sovrascritto: viene rinominato aggiungendo <i>_copiaN</i>.<br>

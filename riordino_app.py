@@ -584,6 +584,255 @@ def esegui(ops, progress_cb, log_cb, stop_flag):
     return spostati, errori
 
 
+# ==============================================================================
+# MANUTENZIONE GUIDATA IA — direttive macchinabili con anteprima dry-run
+# ==============================================================================
+def _cestino_o_fallback():
+    """Ritorna la funzione di cestinamento: send2trash se disponibile, altrimenti None."""
+    try:
+        from send2trash import send2trash
+        return send2trash
+    except Exception:
+        return None
+
+
+def _scan_temporanei(root: Path, estensioni, esclusioni):
+    """File temporanei nel rispetto delle esclusioni di percorso. Ritorna lista di Path."""
+    ext_ok = {e.lower() if e.startswith(".") else "." + e.lower() for e in estensioni}
+    excl = [x.lower() for x in esclusioni]
+    trovati = []
+    for dp, dn, fl in os.walk(root):
+        rel = str(Path(dp).relative_to(root)).lower()
+        if any(x in rel for x in excl):
+            dn[:] = []
+            continue
+        for fn in fl:
+            fp = Path(dp) / fn
+            if fp.suffix.lower() in ext_ok:
+                trovati.append(fp)
+    return trovati
+
+
+def piano_manutenzione(root: Path, manut: dict, opts: dict) -> list:
+    """Dry-run: valuta le direttive SENZA toccare nulla.
+    Ritorna una lista di voci {chiave, tipo, titolo, motivo, dettaglio, attiva}."""
+    voci = []
+    prefix = opts.get("prefix", "_") or "_"
+
+    # --- accorpa_cartelle ---
+    for i, acc in enumerate(manut.get("accorpa_cartelle") or []):
+        orig = root / acc.get("origine", "")
+        dest = root / acc.get("destinazione", "")
+        motivo = acc.get("motivo", "")
+        titolo = f"Accorpa «{acc.get('origine','?')}» → «{acc.get('destinazione','?')}»"
+        if not orig.is_dir():
+            voci.append({"chiave": ("accorpa", i), "tipo": "accorpa", "titolo": titolo,
+                         "motivo": motivo, "dettaglio": "cartella origine inesistente — verrà saltata",
+                         "attiva": False})
+            continue
+        n_file, size = 0, 0
+        for dp, _, fl in os.walk(orig):
+            for fn in fl:
+                n_file += 1
+                try:
+                    size += (Path(dp) / fn).stat().st_size
+                except OSError:
+                    pass
+        voci.append({"chiave": ("accorpa", i), "tipo": "accorpa", "titolo": titolo,
+                     "motivo": motivo,
+                     "dettaglio": f"{n_file} file ({fmt_size(size)}) spostati; la cartella resterà rimossa se vuota",
+                     "attiva": n_file > 0 or any(orig.iterdir())})
+
+    # --- rielabora_cartelle ---
+    rc = compila_regole(opts["rules"])
+    for i, rie in enumerate(manut.get("rielabora_cartelle") or []):
+        nome = rie.get("cartella", "")
+        cartella = root / nome
+        motivo = rie.get("motivo", "")
+        titolo = f"Rielabora «{nome}» con le nuove regole"
+        if not cartella.is_dir():
+            voci.append({"chiave": ("rielabora", i), "tipo": "rielabora", "titolo": titolo,
+                         "motivo": motivo, "dettaglio": "cartella inesistente — verrà saltata",
+                         "attiva": False})
+            continue
+        n_file, dest_count = 0, Counter()
+        for dp, _, fl in os.walk(cartella):
+            for fn in fl:
+                n_file += 1
+                cat, _m = categoria_file(Path(fn).suffix, fn, opts["sem_attive"], opts["ext_attive"],
+                                         rc, path=Path(dp) / fn,
+                                         scan_content=opts.get("scan_content", False))
+                dest_count[cat] += 1
+        top = ", ".join(f"{c}: {n}" for c, n in dest_count.most_common(4))
+        voci.append({"chiave": ("rielabora", i), "tipo": "rielabora", "titolo": titolo,
+                     "motivo": motivo,
+                     "dettaglio": f"{n_file} file da rismistare" + (f" — destinazioni: {top}" if top else ""),
+                     "attiva": n_file > 0})
+
+    # --- elimina_vuote ---
+    for i, nome in enumerate(manut.get("elimina_vuote") or []):
+        cartella = root / nome
+        titolo = f"Elimina cartella vuota «{nome}»"
+        if not cartella.is_dir():
+            det, attiva = "inesistente — verrà saltata", False
+        elif any(cartella.iterdir()):
+            det, attiva = "NON è vuota: per sicurezza non verrà toccata", False
+        else:
+            det, attiva = "vuota: verrà rimossa", True
+        voci.append({"chiave": ("elimina_vuote", i), "tipo": "elimina_vuote", "titolo": titolo,
+                     "motivo": "", "dettaglio": det, "attiva": attiva})
+
+    # --- pulizia_temporanei ---
+    pul = manut.get("pulizia_temporanei") or {}
+    if pul:
+        est = pul.get("estensioni_da_eliminare") or []
+        excl = pul.get("escludi_percorsi_contenenti") or []
+        trovati = _scan_temporanei(root, est, excl)
+        size = 0
+        for fp in trovati:
+            try:
+                size += fp.stat().st_size
+            except OSError:
+                pass
+        cestino = "nel Cestino di Windows" if _cestino_o_fallback() else "nella cartella di recupero «_Cestino_ORDINUM»"
+        voci.append({"chiave": ("pulizia", 0), "tipo": "pulizia",
+                     "titolo": f"Pulizia temporanei ({', '.join(est) or '—'})",
+                     "motivo": pul.get("motivo", ""),
+                     "dettaglio": f"{len(trovati)} file ({fmt_size(size)}) spostati {cestino}"
+                                  + (f"; esclusi percorsi con: {', '.join(excl)}" if excl else ""),
+                     "attiva": len(trovati) > 0})
+    return voci
+
+
+def esegui_manutenzione(root: Path, manut: dict, selezioni: set, opts: dict, log_cb) -> dict:
+    """Esegue solo le voci selezionate. selezioni: set di chiavi (tipo, idx). Ritorna riepilogo."""
+    prefix = opts.get("prefix", "_") or "_"
+    rc = compila_regole(opts["rules"])
+    out = {"accorpati": 0, "rielaborati": 0, "eliminate": 0, "cestinati": 0, "errori": []}
+    simulate = set()
+
+    def _sposta(src: Path, dest: Path):
+        os.makedirs(to_win_long_path(dest.parent), exist_ok=True)
+        shutil.move(to_win_long_path(src), to_win_long_path(dest))
+
+    def _pulisci_vuote(base: Path):
+        for dp, dn, fl in os.walk(base, topdown=False):
+            p = Path(dp)
+            try:
+                if not any(p.iterdir()):
+                    p.rmdir()
+                    log_cb(f"[RIMOSSA] cartella vuota {p.name}")
+            except OSError:
+                pass
+
+    # --- accorpa ---
+    for i, acc in enumerate(manut.get("accorpa_cartelle") or []):
+        if ("accorpa", i) not in selezioni:
+            continue
+        orig, dest_dir = root / acc.get("origine", ""), root / acc.get("destinazione", "")
+        if not orig.is_dir():
+            log_cb(f"[SALTATO] accorpa: {orig.name} inesistente")
+            continue
+        log_cb(f"Accorpo «{orig.name}» in «{dest_dir.name}» ...")
+        for dp, _, fl in os.walk(orig):
+            for fn in fl:
+                src_f = Path(dp) / fn
+                rel = src_f.relative_to(orig)
+                dest_f = _destinazione_unica(dest_dir / rel.parent, fn, simulate)
+                try:
+                    _sposta(src_f, dest_f)
+                    out["accorpati"] += 1
+                except OSError as ex:
+                    out["errori"].append(f"{fn}: {ex}")
+                    log_cb(f"[ERRORE] {fn}: {ex}")
+        _pulisci_vuote(orig)
+        try:
+            if not any(orig.iterdir()):
+                orig.rmdir()
+                log_cb(f"[RIMOSSA] «{orig.name}» ora vuota")
+        except OSError:
+            pass
+
+    # --- rielabora ---
+    for i, rie in enumerate(manut.get("rielabora_cartelle") or []):
+        if ("rielabora", i) not in selezioni:
+            continue
+        cartella = root / rie.get("cartella", "")
+        if not cartella.is_dir():
+            log_cb(f"[SALTATO] rielabora: {cartella.name} inesistente")
+            continue
+        log_cb(f"Rielaboro «{cartella.name}» con le nuove regole ...")
+        for dp, _, fl in os.walk(cartella):
+            for fn in fl:
+                src_f = Path(dp) / fn
+                try:
+                    cat, motivo = categoria_file(src_f.suffix, fn, opts["sem_attive"], opts["ext_attive"],
+                                                 rc, path=src_f,
+                                                 scan_content=opts.get("scan_content", False))
+                    cat = applica_prefisso(cat, prefix)
+                    anno = str(datetime.fromtimestamp(src_f.stat().st_mtime).year) if opts["use_year"] else ""
+                    dest_dir = root / cat / anno if anno else root / cat
+                    if dest_dir == src_f.parent:
+                        continue  # resterebbe dove e': nessuna azione utile
+                    dest_f = _destinazione_unica(dest_dir, fn, simulate)
+                    _sposta(src_f, dest_f)
+                    out["rielaborati"] += 1
+                    log_cb(f"[RISPOSTATO] {fn} -> {cat}")
+                except OSError as ex:
+                    out["errori"].append(f"{fn}: {ex}")
+                    log_cb(f"[ERRORE] {fn}: {ex}")
+        _pulisci_vuote(cartella)
+        try:
+            if not any(cartella.iterdir()):
+                cartella.rmdir()
+                log_cb(f"[RIMOSSA] «{cartella.name}» ora vuota")
+        except OSError:
+            pass
+
+    # --- elimina_vuote ---
+    for i, nome in enumerate(manut.get("elimina_vuote") or []):
+        if ("elimina_vuote", i) not in selezioni:
+            continue
+        cartella = root / nome
+        try:
+            if cartella.is_dir() and not any(cartella.iterdir()):
+                cartella.rmdir()
+                out["eliminate"] += 1
+                log_cb(f"[ELIMINATA] cartella vuota «{nome}»")
+            elif cartella.is_dir():
+                log_cb(f"[SALTATO] «{nome}» non e' vuota: nessun rischio, nessuna azione")
+        except OSError as ex:
+            out["errori"].append(f"{nome}: {ex}")
+
+    # --- pulizia temporanei ---
+    if ("pulizia", 0) in selezioni and manut.get("pulizia_temporanei"):
+        pul = manut["pulizia_temporanei"]
+        trovati = _scan_temporanei(root, pul.get("estensioni_da_eliminare") or [],
+                                   pul.get("escludi_percorsi_contenenti") or [])
+        trash = _cestino_o_fallback()
+        if trash:
+            for fp in trovati:
+                try:
+                    trash(str(fp))
+                    out["cestinati"] += 1
+                except Exception as ex:
+                    out["errori"].append(f"{fp.name}: {ex}")
+                    log_cb(f"[ERRORE] cestino {fp.name}: {ex}")
+            log_cb(f"[CESTINO] {out['cestinati']} file temporanei spostati nel Cestino di Windows")
+        else:
+            recup = root / (prefix + "Cestino_ORDINUM")
+            for fp in trovati:
+                try:
+                    dest_f = _destinazione_unica(recup, fp.name, simulate)
+                    _sposta(fp, dest_f)
+                    out["cestinati"] += 1
+                except OSError as ex:
+                    out["errori"].append(f"{fp.name}: {ex}")
+            log_cb(f"[RECUPERO] {out['cestinati']} file spostati in «{recup.name}» "
+                   "(send2trash non disponibile): eliminali manualmente quando vuoi")
+    return out
+
+
 PROMPT_IA = """\
 ================================================================================
 RICHIESTA PER L'IA
@@ -591,25 +840,48 @@ RICHIESTA PER L'IA
 Sei un assistente esperto di organizzazione file. Qui sotto trovi l'elenco dei
 file e delle sottocartelle di una cartella da riordinare.
 
-Proponi delle regole di classificazione in formato JSON con questa struttura
-(la app le carica direttamente, vedi 'regole.json'):
+Proponi regole di classificazione E azioni di manutenzione in formato JSON
+con questa struttura (la app le carica direttamente):
 
 {
-  "sem_file": {
-    "<_Categoria_Destinazione>": "<regex Python, case-insensitive, sul nome del file>"
+  "manutenzione": {
+    "accorpa_cartelle": [
+      {
+        "origine": "<cartella esistente da unificare>",
+        "destinazione": "<cartella che accoglie il contenuto>",
+        "motivo": "<perche' conviene accorpare>"
+      }
+    ],
+    "rielabora_cartelle": [
+      {
+        "cartella": "<cartella @@PREF@@... il cui contenuto va rismistato>",
+        "motivo": "<cosa contiene di incoerente e dove dovrebbe andare>"
+      }
+    ],
+    "elimina_vuote": ["<cartella vuota da rimuovere>"],
+    "pulizia_temporanei": {
+      "estensioni_da_eliminare": [".tmp", ".log"],
+      "escludi_percorsi_contenenti": ["_files", "node_modules", ".git"],
+      "motivo": "<quali residui elimina e cosa preserva>"
+    }
   },
-  "estensioni": {
-    "<_Categoria_Destinazione>": [".ext1", ".ext2"]
-  },
-  "cartelle": {
-    "<_Categoria_Destinazione>": ["parola_chiave1", "parola chiave 2"]
-  },
-  "ext_map_cartelle": {
-    ".ext": "<_Categoria_Destinazione>"
+  "regole": {
+    "sem_file": {
+      "<_Categoria_Destinazione>": "<regex Python, case-insensitive, sul nome del file>"
+    },
+    "estensioni": {
+      "<_Categoria_Destinazione>": [".ext1", ".ext2"]
+    },
+    "cartelle": {
+      "<_Categoria_Destinazione>": ["parola_chiave1", "parola chiave 2"]
+    },
+    "ext_map_cartelle": {
+      ".ext": "<_Categoria_Destinazione>"
+    }
   }
 }
 
-Requisiti:
+Requisiti per le REGOLE:
 - I nomi delle categorie iniziano con "_" e usano "_" al posto degli spazi;
   sottocartelle ammesse con "/" (es. "_Lavoro/Documenti").
 - sem_file: la regex viene cercata (re.search) nel nome del file. Per evitare
@@ -618,18 +890,24 @@ Requisiti:
   parola intera.
 - Estensioni sempre minuscole e con il punto.
 
-Domande a cui rispondere PRIMA del JSON (2-3 righe ciascuna):
-1. CARTELLE DI DESTINAZIONE ESISTENTI: nella sezione omonima trovi le cartelle
-   col prefisso "@@PREF@@" gia' presenti (create da riordini precedenti). Per
-   ciascuna valuta se il contenuto e' coerente: indica se MANTENERLA cosi',
-   oppure se il contenuto andrebbe redistribuito in altre categorie (e quali),
-   oppure se la categoria va rinominata/accorpata nelle regole che proporrai.
-2. FILE TEMPORANEI: nella sezione omonima trovi i file temporanei/residuali
-   (.tmp, .bak, .log, download parziali...). Indica se consigli di ELIMINARLI
-   tutti, solo alcuni tipi, o conservarli, motivando in una riga.
+Requisiti per la MANUTENZIONE (ometti le chiavi che non servono):
+- accorpa_cartelle: solo per cartelle che esistono davvero (vedi sezioni sotto)
+  e che hanno contenuti sovrapponibili. Il contenuto di origine viene spostato
+  nella destinazione e l'origine rimossa se resta vuota.
+- rielabora_cartelle: per le cartelle col prefisso "@@PREF@@" create da riordini
+  precedenti il cui contenuto e' incoerente o andrebbe redistribuito: la app
+  rismistera' ogni file applicando le NUOVE regole che proponi.
+- elimina_vuote: solo cartelle davvero vuote; la app ricontrolla prima di
+  rimuovere, quindi zero rischi.
+- pulizia_temporanei: elenca in estensioni_da_eliminare SOLO le estensioni dei
+  residui che hai visto nella sezione FILE TEMPORANEI e che e' sicuro rimuovere
+  (i file finiscono nel Cestino, recuperabili). Usa escludi_percorsi_contenenti
+  per proteggere percorsi utili (es. "_files" delle pagine web salvate, dove un
+  ".download" potrebbe essere parte dei file della pagina).
 
-Formato della risposta: prima le due risposte in testo semplice, poi il JSON
-delle regole in un blocco ```json ... ``` (la app lo estrae automaticamente).
+PRIMA del JSON scrivi 3-5 righe di spiegazione per l'utente: perche' proponi
+quelle manutenzioni e quelle regole. Poi il JSON in un blocco ```json ... ```
+(la app lo estrae automaticamente).
 ================================================================================
 CONTENUTO DELLA CARTELLA: @@ROOT@@
 ================================================================================
@@ -2195,16 +2473,20 @@ class ReportDialog(QDialog):
             return
         try:
             data = json.loads(self._estrai_json(grezzo))
-            if not isinstance(data, dict) or not any(
-                    k in data for k in ("sem_file", "estensioni", "cartelle", "ext_map_cartelle")):
+            if not isinstance(data, dict):
+                raise ValueError("Il JSON non e' un oggetto.")
+            # formato nuovo: {"manutenzione": {...}, "regole": {...}} — vecchio: regole al top level
+            grezzo_regole = data.get("regole") if isinstance(data.get("regole"), dict) else data
+            if not any(k in grezzo_regole for k in ("sem_file", "estensioni", "cartelle", "ext_map_cartelle")):
                 raise ValueError("Il JSON non contiene nessuna sezione di regole "
                                  "(sem_file, estensioni, cartelle, ext_map_cartelle).")
+            manut = data.get("manutenzione") if isinstance(data.get("manutenzione"), dict) else None
             rules = default_rules()
             for key in rules:
-                if key in data:
-                    if not isinstance(data[key], dict):
+                if key in grezzo_regole:
+                    if not isinstance(grezzo_regole[key], dict):
                         raise ValueError(f"'{key}' deve essere un oggetto/dizionario.")
-                    rules[key] = data[key]
+                    rules[key] = grezzo_regole[key]
             compila_regole(rules)
         except json.JSONDecodeError as ex:
             self._feedback(f"✖  JSON non valido: {ex}", RED)
@@ -2223,6 +2505,128 @@ class ReportDialog(QDialog):
         self.mw.on_rules_saved(rules)
         self.mw.page_regole.editor.fill(rules)
         self._feedback(f"✔  {n} regole applicate e salvate in regole.json.", GREEN)
+
+        # sezione manutenzione: anteprima dry-run con azioni consigliate
+        if manut and any(manut.get(k) for k in
+                         ("accorpa_cartelle", "rielabora_cartelle", "elimina_vuote", "pulizia_temporanei")):
+            ManutenzioneDialog(self.mw, manut, parent=self).exec()
+
+
+# ==============================================================================
+# DIALOG MANUTENZIONE CONSIGLIATA IA — anteprima dry-run + esecuzione selettiva
+# ==============================================================================
+class ManutenzioneDialog(QDialog):
+    """Mostra le direttive di manutenzione dell'IA con anteprima (dry-run),
+    checkbox gia' spuntate e pulsante di esecuzione."""
+
+    def __init__(self, mw, manut, parent=None):
+        super().__init__(parent or mw)
+        self.mw = mw
+        self.manut = manut
+        self.setWindowTitle("Manutenzione consigliata dall'IA")
+        self.setMinimumWidth(620)
+        self.setMinimumHeight(420)
+
+        root = Path(mw.page_organizza.dir_edit.text().strip().strip('"'))
+        opts = mw.get_opts()
+        self.root, self.opts = root, opts
+        self.voci = piano_manutenzione(root, manut, opts) if root.is_dir() else []
+        self.boxes = {}
+
+        lay = QVBoxLayout(self)
+        t = QLabel("Manutenzione consigliata")
+        t.setObjectName("title")
+        lay.addWidget(t)
+        sub = QLabel("Anteprima delle azioni proposte — niente è ancora stato toccato. "
+                     "Deseleziona ciò che non vuoi, poi esegui.")
+        sub.setObjectName("muted")
+        sub.setWordWrap(True)
+        lay.addWidget(sub)
+
+        if not root.is_dir():
+            err = QLabel("La cartella selezionata nella schermata principale non è valida.")
+            err.setStyleSheet(f"color: {RED};")
+            lay.addWidget(err)
+        elif not self.voci:
+            lay.addWidget(QLabel("Nessuna azione di manutenzione proposta."))
+        else:
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.NoFrame)
+            inner = QWidget()
+            vb = QVBoxLayout(inner)
+            vb.setSpacing(6)
+            for voce in self.voci:
+                cb = QCheckBox(voce["titolo"])
+                cb.setChecked(voce["attiva"])
+                cb.setEnabled(voce["attiva"])
+                vb.addWidget(cb)
+                self.boxes[voce["chiave"]] = cb
+                det = QLabel(voce["dettaglio"])
+                det.setObjectName("muted")
+                det.setWordWrap(True)
+                det.setContentsMargins(24, 0, 0, 0)
+                vb.addWidget(det)
+                if voce["motivo"]:
+                    mot = QLabel(f"Perché: {voce['motivo']}")
+                    mot.setWordWrap(True)
+                    mot.setContentsMargins(24, 0, 0, 0)
+                    mot.setStyleSheet(f"color: {BLUE}; font-size: 11px; font-style: italic;")
+                    vb.addWidget(mot)
+            vb.addStretch(1)
+            scroll.setWidget(inner)
+            lay.addWidget(scroll, 1)
+
+        self.lbl_esito = QLabel("")
+        self.lbl_esito.setWordWrap(True)
+        lay.addWidget(self.lbl_esito)
+
+        bar = QHBoxLayout()
+        self.btn_esegui = btn("▶  Esegui manutenzione consigliata", "primary", self._esegui)
+        self.btn_esegui.setEnabled(bool(self.voci) and root.is_dir())
+        bar.addWidget(self.btn_esegui)
+        bar.addStretch(1)
+        bar.addWidget(btn("Chiudi", "neutral", self.accept))
+        lay.addLayout(bar)
+
+    def _esegui(self):
+        selezioni = {k for k, cb in self.boxes.items() if cb.isChecked() and cb.isEnabled()}
+        if not selezioni:
+            self.lbl_esito.setText("Nessuna azione selezionata.")
+            self.lbl_esito.setStyleSheet(f"color: {MUTED};")
+            return
+        n_sel = len(selezioni)
+        r = QMessageBox.question(
+            self, "Eseguire la manutenzione?",
+            f"Verranno eseguite {n_sel} azioni su «{self.root}».\n"
+            "I file eliminati finiscono nel Cestino (recuperabili). Continuare?")
+        if r != QMessageBox.Yes:
+            return
+        self.btn_esegui.setEnabled(False)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            log_cb = self.mw.log
+            out = esegui_manutenzione(self.root, self.manut, selezioni, self.opts, log_cb)
+        finally:
+            QApplication.restoreOverrideCursor()
+        parti = []
+        if out["accorpati"]:
+            parti.append(f"{out['accorpati']} file accorpati")
+        if out["rielaborati"]:
+            parti.append(f"{out['rielaborati']} file rismistati")
+        if out["eliminate"]:
+            parti.append(f"{out['eliminate']} cartelle vuote eliminate")
+        if out["cestinati"]:
+            parti.append(f"{out['cestinati']} file nel cestino")
+        if out["errori"]:
+            parti.append(f"{len(out['errori'])} errori (vedi log)")
+        msg = ", ".join(parti) or "nessuna modifica necessaria"
+        self.lbl_esito.setText(f"✔  Manutenzione completata: {msg}.")
+        self.lbl_esito.setStyleSheet(f"color: {GREEN};")
+        self.mw.log(f"Manutenzione IA completata: {msg}")
+        QMessageBox.information(self, "Manutenzione", f"Completata: {msg}.\n"
+                                "Puoi rieseguire l'analisi per vedere il risultato.")
+        self.accept()
 
 
 # ==============================================================================
