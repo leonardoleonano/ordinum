@@ -4,7 +4,7 @@
 
 MODULI_ESCLUSI = [
     # tkinter e reliquie della vecchia GUI
-    "tkinter", "turtle", "turtledemo",
+    "tkinter", "_tkinter", "turtle", "turtledemo",
     # sottomoduli Qt inutilizzati (l'app usa solo QtCore, QtGui, QtWidgets)
     "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtQuickWidgets",
     "PySide6.QtPdf", "PySide6.QtPdfWidgets",
@@ -35,6 +35,7 @@ BLOCCA_BINARI = (
     "qtuiotouchplugin", "qtvirtualkeyboardplugin",
     "qdirect2d",                             # piattaforma alternativa: resta qwindows
     "qtiff.dll", "qpdf.dll", "qsvg",         # imageformat mai usati (icone solo png/ico)
+    "_tcl_data", "_tk_data", "tcl86t", "tk86t",  # runtime tcl/tk della vecchia GUI
 )
 
 # OpenSSL di Qt (non le copie -x64 di CPython, che servono a hashlib per lo SHA-256)
@@ -54,10 +55,19 @@ def _tenere_dati(entry):
     return not entry[0].lower().startswith(("_tcl_data", "_tk_data"))
 
 
+import sys as _sys, os as _os
+_extra_bin = []
+for _f in ("libcrypto-3-x64.dll", "libssl-3-x64.dll"):
+    for _dir in (_os.path.join(_sys.base_prefix, "DLLs"), _sys.base_prefix):
+        _p = _os.path.join(_dir, _f)
+        if _os.path.exists(_p):
+            _extra_bin.append((_p, "."))
+            break
+
 a = Analysis(
     ['riordino_app.py'],
     pathex=[],
-    binaries=[],
+    binaries=_extra_bin,
     datas=[('assets', 'assets')],
     hiddenimports=[],
     hookspath=[],
