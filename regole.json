@@ -308,5 +308,6 @@
     ".sql": "_Sviluppo_Codice",
     ".json": "_Sviluppo_Codice",
     ".xml": "_Sviluppo_Codice"
-  }
+  },
+  "raggruppamenti": {}
 }

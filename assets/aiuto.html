@@ -46,6 +46,18 @@ I separatori riconosciuti sono spazio, <code>_</code> e <code>-</code>.<br>
 • <code>^</code> all'inizio della regola — ancora la corrispondenza all'inizio del nome (es. «^img\d» trova solo file che iniziano con «img1234…», tipici delle foto da smartphone).<br>
 • <code>testo[aà]</code> — utile per accentate: «universit[aà]» copre sia «universita» che «università».<br><br>
 
+<b>Raggruppamenti dinamici (cliente, fornitore, pratica…)</b><br>
+Oltre all'anno, i file possono essere raggruppati in <b>sottocartelle dinamiche</b> estratte dal nome del file.
+Nella scheda <i>Raggruppamenti</i> delle regole si associa a una categoria una regex con un <b>gruppo di cattura ( )</b>:
+il contenuto catturato diventa il nome della sottocartella, prima dell'eventuale anno.<br>
+Esempio: <code>_Lavoro_Progetti ::: cliente[\s_-]?([a-z0-9]+)</code> fa sì che
+«proposta_cliente_acme.docx» finisca in <i>_Lavoro_Progetti/acme/2026/</i> — e lo stesso varrà
+automaticamente per ogni altro cliente presente o futuro, senza aggiungere regole.<br>
+I file che non corrispondono restano nella categoria base. Il nome della sottocartella viene
+resa sicura (caratteri non validi rimossi, spazi → «_», max 40 caratteri).<br>
+Il <b>Report per IA</b> include una sezione con i token più ricorrenti nei nomi dei file:
+l'IA la usa per individuare clienti/fornitori/pratiche ricorrenti e proporre i raggruppamenti giusti.<br><br>
+
 <b>Estensioni: il fallback</b><br>
 Se nessuna regola File corrisponde, il file viene classificato in base all'estensione
 (.pdf → _PDF, .jpg → _Immagini, …). Le estensioni vanno scritte minuscole e col punto.<br><br>

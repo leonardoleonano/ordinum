@@ -188,7 +188,8 @@ REGOLE_JSON = r'''{
     ".sql": "_Sviluppo_Codice",
     ".json": "_Sviluppo_Codice",
     ".xml": "_Sviluppo_Codice"
-  }
+  },
+  "raggruppamenti": {}
 }
 '''
 
@@ -252,6 +253,8 @@ def compila_regole(rules: dict) -> dict:
         "ext_map": {e: c for c, exts in rules["estensioni"].items() for e in exts},
         "cartelle": rules["cartelle"],
         "ext_map_cartelle": rules["ext_map_cartelle"],
+        "raggruppa": {c: re.compile(p, re.IGNORECASE)
+                      for c, p in (rules.get("raggruppamenti") or {}).items()},
     }
 
 
@@ -355,10 +358,38 @@ def estrai_testo_file(path: Path) -> str:
     return raw.decode("utf-8", errors="replace")[:MAX_CHARS_TESTO]
 
 
+def sanitizza_gruppo(g: str) -> str:
+    """Rende il valore catturato dal raggruppamento un nome di cartella sicuro."""
+    g = re.sub(r'[\\/:*?"<>|]', "", (g or "").strip()).strip(" ._-")
+    g = re.sub(r"\s+", "_", g)
+    return g[:40]
+
+
+def _applica_raggruppamento(cat: str, motivo: str, filename: str, rc):
+    """Se la categoria ha una regola di raggruppamento e il nome file corrisponde,
+    inserisce il valore catturato come sottocartella: cat/<valore> (l'anno resta dopo)."""
+    ragg = rc.get("raggruppa", {}).get(cat)
+    if not ragg:
+        return cat, motivo
+    m = ragg.search(filename)
+    if not m:
+        return cat, motivo
+    g = sanitizza_gruppo(m.group(1) if m.groups() else m.group(0))
+    if not g:
+        return cat, motivo
+    return str(Path(cat) / g), f"{motivo} — gruppo «{g}»"
+
+
 def categoria_file(ext: str, filename: str, sem_attive, ext_attive, rc,
                    path=None, scan_content: bool = False):
     """Restituisce (categoria, motivo). rc = regole compilate.
     Cascata: regex sul nome -> (opz.) regex sul contenuto -> fallback estensione."""
+    cat, motivo = _categoria_base(ext, filename, sem_attive, ext_attive, rc, path, scan_content)
+    return _applica_raggruppamento(cat, motivo, filename, rc)
+
+
+def _categoria_base(ext: str, filename: str, sem_attive, ext_attive, rc,
+                    path=None, scan_content: bool = False):
     ext_lower = ext.lower()
     tmp_exts = rc["categorie_ext"].get("_Temporanei_Da_Eliminare", set())
     if (
@@ -877,6 +908,9 @@ con questa struttura (la app le carica direttamente):
     },
     "ext_map_cartelle": {
       ".ext": "<_Categoria_Destinazione>"
+    },
+    "raggruppamenti": {
+      "<_Categoria>": "<regex con gruppo di cattura ( )>"
     }
   }
 }
@@ -889,6 +923,16 @@ Requisiti per le REGOLE:
 - cartelle: parole chiave minuscole; quelle <= 4 caratteri sono cercate come
   parola intera.
 - Estensioni sempre minuscole e con il punto.
+- raggruppamenti (opzionale, molto utile): serve a creare SOTTOCARTELLE DINAMICHE
+  dentro una categoria, estraendo un'entita' dal nome del file — clienti, fornitori,
+  numeri di pratica, progetti. La regex deve avere un gruppo di cattura ( ) il cui
+  contenuto diventa il nome della sottocartella (l'eventuale anno resta dopo).
+  Guarda la sezione TOKEN RICORRENTI: se una parola (es. un cliente o fornitore)
+  ricorre in piu' file della stessa categoria, proponi il raggruppamento.
+  Esempio: se molti file sono 'fattura_enel_2024.pdf', 'fattura_enel_2025.pdf',
+  'bolletta_enel.pdf' ecc. -> {"_Amministrazione_Fatture": "(?:^|[^a-z0-9])(enel|vodafone|tim)(?:[^a-z0-9]|$)"}
+  oppure piu' generale: {"_Lavoro_Progetti": "cliente[\\s_-]?([a-z0-9]+)"}.
+  Attenzione: il gruppo catturato deve essere breve e significativo (max ~40 caratteri).
 
 Requisiti per la MANUTENZIONE (ometti le chiavi che non servono):
 - accorpa_cartelle: solo per cartelle che esistono davvero (vedi sezioni sotto)
@@ -988,6 +1032,32 @@ def genera_report_ia(root: Path, prefix: str = "_", max_nomi_file: int = 400,
         for fn in esempi[:max_file_per_cartella]:
             out.append(f"      - {fn}")
     out.append("")
+
+    # token ricorrenti nei nomi: indizi di clienti/fornitori/pratiche per i raggruppamenti
+    tok_count, tok_files = Counter(), 0
+    stop_tok = {"file", "documento", "documenti", "scan", "copia", "nuovo", "nuova",
+                "final", "finale", "bozza", "image", "photo", "video", "vers", "version",
+                "compressed", "download", "backup", "senza", "della", "delle"}
+    nomi_per_token = list(nomi)
+    for d in dirs + dest_dirs:
+        for _, _, fl in os.walk(d):
+            nomi_per_token.extend(fl[:20])
+    for fn in nomi_per_token:
+        toks = set()
+        for tok in re.split(r"[^a-z0-9]+", Path(fn).stem.lower()):
+            if len(tok) >= 4 and not tok.isdigit() and tok not in stop_tok:
+                toks.add(tok)
+        for tok in toks:
+            tok_count[tok] += 1
+    ricorrenti = [(t, n) for t, n in tok_count.most_common(60) if n >= 3][:30]
+    out.append("")
+    out.append("TOKEN RICORRENTI NEI NOMI FILE (indizi per raggruppamenti)")
+    if ricorrenti:
+        out.append("Parole che compaiono in almeno 3 file diversi — possibili clienti, "
+                   "fornitori, progetti o pratiche ricorrenti:")
+        out.append(", ".join(f"{t} ({n})" for t, n in ricorrenti))
+    else:
+        out.append("(nessun token ricorrente significativo)")
 
     # file temporanei/residuali: scansione ricorsiva di tutta la cartella
     ext_temp = estensioni_temporanee()
@@ -1897,6 +1967,7 @@ class RulesEditorWidget(QWidget):
         "estensioni": ["Categoria", "Estensioni (separate da virgola)", ""],
         "cartelle": ["Categoria", "Parole chiave (separate da virgola)", ""],
         "ext_map_cartelle": ["Estensione", "Categoria di destinazione", ""],
+        "raggruppamenti": ["Categoria", "Regex di raggruppamento (gruppo di cattura)", ""],
     }
 
     def __init__(self, parent, rules, on_save, mw=None):
@@ -1907,8 +1978,8 @@ class RulesEditorWidget(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
 
-        self.kinds = ["sem_file", "estensioni", "cartelle", "ext_map_cartelle"]
-        titles = ["Regole file", "Estensioni file", "Parole chiave cartelle", "Estensioni cartelle"]
+        self.kinds = ["sem_file", "estensioni", "cartelle", "ext_map_cartelle", "raggruppamenti"]
+        titles = ["Regole file", "Estensioni file", "Parole chiave cartelle", "Estensioni cartelle", "Raggruppamenti"]
 
         # toggle vista
         toprow = QHBoxLayout()
@@ -2142,11 +2213,12 @@ class RulesEditorWidget(QWidget):
             for k, v in rules[kind].items():
                 if not k or (not v and not isinstance(v, list)) or (isinstance(v, list) and not v):
                     raise ValueError(f"Voce incompleta in '{kind}': controlla categoria e valori.")
-        for cat, pat in rules["sem_file"].items():
-            try:
-                re.compile(pat)
-            except re.error as ex:
-                raise ValueError(f"Regex non valida in '{cat}':\n{ex}")
+        for kind in ("sem_file", "raggruppamenti"):
+            for cat, pat in rules[kind].items():
+                try:
+                    re.compile(pat)
+                except re.error as ex:
+                    raise ValueError(f"Regex non valida in '{cat}' ({kind}):\n{ex}")
 
     def _toggle_view(self):
         going_text = not self._in_text_mode()
@@ -2212,6 +2284,13 @@ HELP_EDITOR = {
         "# Fallback cartelle:  .estensione ::: CATEGORIA\n"
         "# Se una cartella non corrisponde a parole chiave, viene classificata\n"
         "# in base all'estensione prevalente dei file contenuti.\n"
+    ),
+    "raggruppamenti": (
+        "# Raggruppamento dinamico:  CATEGORIA ::: REGEX_CON_GRUPPO_DI_CATTURA\n"
+        "# Se il nome file corrisponde, il valore catturato dal primo gruppo ( )\n"
+        "# diventa una sottocartella della categoria (prima dell'eventuale anno).\n"
+        "# Esempio: _Lavoro_Progetti ::: cliente[\\s_-]?([a-z0-9]+)\n"
+        "#   'proposta_cliente_acme.docx' finisce in _Lavoro_Progetti/acme/\n"
     ),
 }
 
@@ -2828,6 +2907,7 @@ class RuleWizardDialog(QDialog):
         ("estensioni", "Estensioni file", "Classificazione per tipo di file (fallback)."),
         ("cartelle", "Parole chiave cartelle", "Per classificare intere sottocartelle."),
         ("ext_map_cartelle", "Estensione cartella (fallback)", "Cartella classificata in base all'estensione prevalente dei file contenuti."),
+        ("raggruppamenti", "Raggruppamento dinamico", "Sottocartella automatica dal nome file (cliente, fornitore, pratica...) tramite gruppo di cattura."),
     ]
 
     def __init__(self, mw, editor, edit=None):
@@ -3018,12 +3098,14 @@ class RuleWizardDialog(QDialog):
             "estensioni": "es. .pdf, .docx, .odt",
             "cartelle": "es. viaggio, vacanze, ryanair",
             "ext_map_cartelle": "es. .pdf",
+            "raggruppamenti": r"es. cliente[\s_-]?([a-z0-9]+)",
         }[kind]
         lab = {
             "sem_file": "Parole chiave (separate da virgola)" if self.rb_semplice.isChecked() else "Espressione regolare",
             "estensioni": "Estensioni (separate da virgola)",
             "cartelle": "Parole chiave (separate da virgola)",
             "ext_map_cartelle": "Estensione prevalente",
+            "raggruppamenti": "Regex con gruppo di cattura ( )",
         }[kind]
         self.lbl_val.setText(lab)
         self.ed_val.setPlaceholderText(ph)
@@ -3069,10 +3151,19 @@ class RuleWizardDialog(QDialog):
                 exts = [e.lower() if e.startswith(".") else "." + e.lower() for e in self.valori_lista()]
             kws = self.valori_lista() if kind == "cartelle" else []
 
+            rx_ragg = None
+            if kind == "raggruppamenti" and self.ed_val.text().strip():
+                try:
+                    rx_ragg = re.compile(self.ed_val.text().strip(), re.IGNORECASE)
+                except re.error:
+                    pass
+
             for r in righe[:12]:
                 rl = r.lower()
                 if kind == "sem_file":
                     hit = bool(regex and regex.search(r))
+                elif kind == "raggruppamenti":
+                    hit = bool(rx_ragg and rx_ragg.search(r))
                 elif kind == "estensioni":
                     hit = any(rl.endswith(e) for e in exts)
                 elif kind == "ext_map_cartelle":
@@ -3082,6 +3173,10 @@ class RuleWizardDialog(QDialog):
                 col = GREEN if hit else RED
                 sym = "✓" if hit else "✗"
                 extra = f"  → {cat}" if hit and cat else ""
+                if hit and kind == "raggruppamenti" and rx_ragg:
+                    mm = rx_ragg.search(r)
+                    gr = sanitizza_gruppo(mm.group(1) if mm.groups() else mm.group(0))
+                    extra = f"  → {cat}/<b>{gr or '?'}</b>" if cat else f"  → <b>{gr or '?'}</b>"
                 out.append(f"<span style='color:{col}'>{sym} {r}{extra}</span>")
         self.lbl_test_out.setText("<br>".join(out))
 
@@ -3102,6 +3197,25 @@ class RuleWizardDialog(QDialog):
             except re.error as ex:
                 QMessageBox.critical(self, "Regola", f"Regex non valida:\n{ex}")
                 return
+            key, val = cat, rx
+        elif kind == "raggruppamenti":
+            rx = self.ed_val.text().strip()
+            if not rx:
+                QMessageBox.warning(self, "Regola", "Inserisci la regex di raggruppamento.")
+                return
+            try:
+                ngr = re.compile(rx).groups
+            except re.error as ex:
+                QMessageBox.critical(self, "Regola", f"Regex non valida:\n{ex}")
+                return
+            if ngr < 1:
+                r = QMessageBox.question(
+                    self, "Nessun gruppo di cattura",
+                    "La regex non contiene gruppi ( ): verrebbe usata l'intera corrispondenza\n"
+                    "come nome della sottocartella. Continuare?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if r != QMessageBox.Yes:
+                    return
             key, val = cat, rx
         elif kind == "ext_map_cartelle":
             vals = self.valori_lista()
